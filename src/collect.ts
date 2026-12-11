@@ -22,7 +22,7 @@ function excerptFiles(record: PrRecord, files: PrFile[]): Excerpt[] {
   const out: Excerpt[] = [];
   for (const [flag, notes] of Object.entries(record.flagEvidence) as [Flag, string[]][]) {
     if (!BLOCKING_CANDIDATES.includes(flag)) continue;
-    const paths = new Set(notes.map((n) => n.split(':')[0]));
+    const paths = new Set(notes.map((n) => n.replace(/^deleted test file /, '').split(':')[0]));
     const named = flag === 'SNAPSHOT_ONLY'
       ? files.filter((f) => isSnapshotFile(f.filename) || isTestFile(f.filename))
       : files.filter((f) => paths.has(f.filename));
