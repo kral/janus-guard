@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: audit
+  group: audit-${{ inputs.mode }}
   cancel-in-progress: false
 jobs:
   audit:
