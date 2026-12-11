@@ -313,18 +313,32 @@ export function relevantHunks(patch: string | undefined, flag: Flag, maxLines = 
         return add || del;
     }
   };
-  const hunks: string[][] = [];
-  for (const line of patch.split('\n')) {
-    if (line.startsWith('@@') || hunks.length === 0) hunks.push([]);
-    hunks[hunks.length - 1].push(line);
-  }
+  // Windows of +-CONTEXT lines around every matching line, merged, keeping hunk headers.
+  const CONTEXT = 6;
+  const lines = patch.split('\n');
+  const keep = new Set<number>();
+  lines.forEach((line, i) => {
+    if (!line.startsWith('@@') && relevant(line)) {
+      // Expand within the same hunk only.
+      for (let j = i; j >= Math.max(0, i - CONTEXT) && !lines[j].startsWith('@@'); j--) keep.add(j);
+      for (let j = i + 1; j <= Math.min(lines.length - 1, i + CONTEXT) && !lines[j].startsWith('@@'); j++) keep.add(j);
+    }
+  });
   const out: string[] = [];
-  for (const hunk of hunks.filter((h) => h.some(relevant))) {
+  let last = -2;
+  for (const i of [...keep].sort((a, b) => a - b)) {
     if (out.length >= maxLines) {
-      out.push('... (more matching hunks)');
+      out.push('... (more matching lines)');
       break;
     }
-    out.push(...hunk.slice(0, Math.max(5, maxLines - out.length)));
+    if (i !== last + 1) {
+      // Nearest hunk header above, so the reader knows where the window is.
+      let h = i;
+      while (h >= 0 && !lines[h].startsWith('@@')) h--;
+      out.push(h >= 0 ? lines[h] : '@@');
+    }
+    if (!lines[i].startsWith('@@')) out.push(lines[i]);
+    last = i;
   }
   return out.length > 0 ? out.join('\n') : '(no matching lines in patch)';
 }

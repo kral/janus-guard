@@ -27,13 +27,21 @@ function excerptFiles(record: PrRecord, files: PrFile[]): Excerpt[] {
       ? files.filter((f) => isSnapshotFile(f.filename) || isTestFile(f.filename))
       : files.filter((f) => paths.has(f.filename));
     for (const f of named.slice(0, 3)) {
-      out.push({ flag, path: f.filename, patch: f.status === 'removed' ? '(file deleted)' : relevantHunks(f.patch, flag) });
+      const patch = f.status === 'removed'
+        ? `(file deleted; removed content follows)\n${(f.patch ?? '').split('\n').slice(0, 60).join('\n')}`
+        : relevantHunks(f.patch, flag);
+      out.push({ flag, path: f.filename, patch });
     }
   }
   if (out.length === 0) {
     // Unflagged controls: changed test files, so the annotator can look for missed weakening.
-    for (const f of files.filter((x) => isTestFile(x.filename) || isSnapshotFile(x.filename)).slice(0, 3)) {
+    const tests = files.filter((x) => isTestFile(x.filename) || isSnapshotFile(x.filename));
+    for (const f of tests.slice(0, 3)) {
       out.push({ flag: 'NONE', path: f.filename, patch: relevantHunks(f.patch, 'NO_TEST_FOR_SOURCE') });
+    }
+    if (tests.length === 0) {
+      const names = files.slice(0, 15).map((f) => `${f.status} ${f.filename}`).join('\n');
+      out.push({ flag: 'NONE', path: '(no test or snapshot files changed in this PR)', patch: `changed files:\n${names}` });
     }
   }
   return out;
