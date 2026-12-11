@@ -59,7 +59,7 @@ jobs:
         if: always()
         run: |
           for f in reports/discover.md reports/summary.md; do
-            [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
           done
       - uses: actions/upload-artifact@v4
         if: always()

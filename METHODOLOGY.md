@@ -26,7 +26,8 @@ A negative result ("agents do this about as rarely as humans") is a valid, publi
   - `human` – merged PRs in the same window without any agent evidence,
   - `human-pre2022` – merged PRs before 2022-01-01, used as a control group that is unlikely to be
     contaminated by undeclared agent use.
-  PRs from dependency bots (Dependabot, Renovate) are excluded from all groups.
+  PRs from dependency and automation bots (Dependabot, Renovate, GitHub Actions, and automation
+  accounts of unclear nature listed in `rules.dependencyBots`) are excluded from all groups.
 - **Sampling:** from each repository, up to `sample.agent`, `sample.human` and
   `sample.humanPre2022` PRs are drawn uniformly at random (fixed seed) from the scanned PRs of each
   group. Scan depth is `maxScanPerRepo` most recently merged PRs in the window.
@@ -115,3 +116,5 @@ configuration), AST-level pairing of assertions.
 ## Changelog
 
 - v0.1 (2026-12-11): initial pre-registration.
+- v0.1.1 (2026-12-11, after discover, before collect): automation accounts found by discover
+  (CommaBot, excalibot, ai-sdk-factory[bot]) added to the excluded bots; workflow summary step fixed.
