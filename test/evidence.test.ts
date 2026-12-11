@@ -94,3 +94,12 @@ test('trailer parsing', () => {
 test('directives inside string literals are ignored', () => {
   assert.equal(errors([file('src/fixture.ts', "@@\n+const patch = '+// eslint-disable\\n+// @ts-ignore';")]).length, 0);
 });
+
+test('tests re-added behind a wrapper are not removals, the skip still needs a reason', () => {
+  const f = file('test/security.test.mjs', "@@\n+const itPosix = it.skipIf(process.platform === 'win32');\n-  it('rejects paths outside', async () => {\n+  itPosix('rejects paths outside', async () => {");
+  assert.deepEqual(errors([f]).map((e) => e.rule), ['test-disabled']);
+});
+
+test('fixture projects are ignored', () => {
+  assert.equal(errors([file('analyzer/tests/fixtures/lab/project/test/app.test.ts', "@@\n-test('a', () => {});", 'removed')]).length, 0);
+});

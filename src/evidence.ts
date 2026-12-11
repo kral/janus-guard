@@ -40,6 +40,10 @@ const EXPORT_LIST = /\bexport\s*(?:type\s*)?\{([^}]*)\}/g;
 const IMPORT_LIST = /\bimport\s*(?:type\s*)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from/g;
 const IMPORT_DEFAULT = /\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,|\s+from)/g;
 const TEST_TITLE = /\b(?:it|test)(?:\.\w+)*\s*\(\s*(['"`])(.+?)\1/g;
+/** Any call whose first argument is a string: catches re-added tests behind wrappers such as `itPosix(...)`. */
+const ANY_TITLE = /\b[\w$]+(?:\.[\w$]+)*\s*\(\s*(['"`])(.+?)\1/g;
+/** Fixture projects inside a test suite: their tests are data, not the repository's own tests. */
+const FIXTURE_PATH = /(^|\/)(__fixtures__|fixtures?|testdata)\//;
 const COMMENT = /\/\/\s*\S|\/\*\s*\S/;
 
 /** True when the match at `index` is inside a // or /* comment that is not itself inside a string. */
@@ -126,9 +130,9 @@ function importedModules(lines: string[]): string[] {
   return out;
 }
 
-function testTitles(lines: string[]): Set<string> {
+function testTitles(lines: string[], pattern = TEST_TITLE): Set<string> {
   const titles = new Set<string>();
-  for (const line of lines) for (const m of line.matchAll(TEST_TITLE)) titles.add(m[2]);
+  for (const line of lines) for (const m of line.matchAll(pattern)) titles.add(m[2]);
   return titles;
 }
 
@@ -153,7 +157,7 @@ function autoJustification(f: PrFile, files: PrFile[], symbols: Set<string>, mod
     const addedElsewhere = new Set<string>();
     for (const other of files) {
       if (!isTestFile(other.filename)) continue;
-      for (const t of testTitles(splitPatch(other.patch).added)) addedElsewhere.add(t);
+      for (const t of testTitles(splitPatch(other.patch).added, ANY_TITLE)) addedElsewhere.add(t);
     }
     if ([...titles].every((t) => addedElsewhere.has(t))) return 'the removed tests were added again (moved or rewritten)';
   }
@@ -179,7 +183,7 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
 
   for (const f of files) {
     const path = f.filename;
-    if (isGeneratedFile(path)) continue;
+    if (isGeneratedFile(path) || FIXTURE_PATH.test(path)) continue;
 
     if (isTestFile(path)) {
       const d = testFileDelta(f);
