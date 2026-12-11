@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Group } from './agent.ts';
 import { GitHub } from './github.ts';
 import { canonicalRepo, scanControl, scanWindow, type ScanRecord } from './scan.ts';
-import { classify, isSnapshotFile, isTestFile, type Classification, type PrFile } from './signals.ts';
+import { BLOCKING_CANDIDATES, classify, isSnapshotFile, isTestFile, relevantHunks, type Classification, type Flag, type PrFile } from './signals.ts';
 import { loadConfig, rng, sample, selectedRepos, writeJsonl } from './util.ts';
 
 export interface PrRecord extends ScanRecord, Classification {
@@ -15,22 +15,28 @@ function repoSeed(seed: number, repo: string): number {
   return seed ^ createHash('sha256').update(repo).digest().readUInt32BE(0);
 }
 
-const EXCERPT_LINES = 80;
+type Excerpt = { flag: string; path: string; patch: string };
 
-/** Patches of files named in flag evidence, or of changed test files when nothing was flagged. */
-function excerptFiles(record: PrRecord, files: PrFile[]): { path: string; patch: string }[] {
-  const named = new Set(
-    Object.values(record.flagEvidence)
-      .flat()
-      .map((e) => (e ?? '').split(':')[0]),
-  );
-  const chosen = files.filter((f) => named.has(f.filename));
-  const pool = chosen.length > 0 ? chosen : files.filter((f) => isTestFile(f.filename) || isSnapshotFile(f.filename));
-  return pool.slice(0, 4).map((f) => {
-    const lines = (f.patch ?? `(no patch, status ${f.status})`).split('\n');
-    const cut = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... (${lines.length - EXCERPT_LINES} more lines)`] : lines;
-    return { path: f.filename, patch: cut.join('\n') };
-  });
+/** For each flag, the hunks of the files named in its evidence that triggered it (max 3 files per flag). */
+function excerptFiles(record: PrRecord, files: PrFile[]): Excerpt[] {
+  const out: Excerpt[] = [];
+  for (const [flag, notes] of Object.entries(record.flagEvidence) as [Flag, string[]][]) {
+    if (!BLOCKING_CANDIDATES.includes(flag)) continue;
+    const paths = new Set(notes.map((n) => n.split(':')[0]));
+    const named = flag === 'SNAPSHOT_ONLY'
+      ? files.filter((f) => isSnapshotFile(f.filename) || isTestFile(f.filename))
+      : files.filter((f) => paths.has(f.filename));
+    for (const f of named.slice(0, 3)) {
+      out.push({ flag, path: f.filename, patch: f.status === 'removed' ? '(file deleted)' : relevantHunks(f.patch, flag) });
+    }
+  }
+  if (out.length === 0) {
+    // Unflagged controls: changed test files, so the annotator can look for missed weakening.
+    for (const f of files.filter((x) => isTestFile(x.filename) || isSnapshotFile(x.filename)).slice(0, 3)) {
+      out.push({ flag: 'NONE', path: f.filename, patch: relevantHunks(f.patch, 'NO_TEST_FOR_SOURCE') });
+    }
+  }
+  return out;
 }
 
 async function main(): Promise<void> {
@@ -42,7 +48,7 @@ async function main(): Promise<void> {
   const gh = new GitHub();
   const scanned: ScanRecord[] = [];
   const prs: PrRecord[] = [];
-  const excerpts: { repo: string; number: number; files: { path: string; patch: string }[] }[] = [];
+  const excerpts: { repo: string; number: number; files: Excerpt[] }[] = [];
 
   for (const configured of repos) {
     const repo = await canonicalRepo(gh, configured);

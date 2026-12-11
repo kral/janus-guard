@@ -287,3 +287,44 @@ export function classify(files: PrFile[]): Classification {
   for (const key of Object.keys(evidence) as Flag[]) if (!flags.includes(key)) delete evidence[key];
   return { signals: s, flags, flagEvidence: evidence };
 }
+
+/** Hunks of a patch that contain the lines a flag reacts to (annotation aid). */
+export function relevantHunks(patch: string | undefined, flag: Flag, maxLines = 60): string {
+  if (!patch) return '(no patch available)';
+  const test = (re: RegExp, line: string) => new RegExp(re.source, re.flags.replace('g', '')).test(line);
+  const relevant = (line: string): boolean => {
+    const body = line.slice(1);
+    const add = line.startsWith('+');
+    const del = line.startsWith('-');
+    switch (flag) {
+      case 'TEST_REMOVED':
+        return del && test(TEST_CASE, body);
+      case 'TEST_DISABLED':
+        return add && test(SKIP, body);
+      case 'ASSERT_WEAKENED':
+        return (del && (test(EXPECT, body) || test(STRONG_MATCHER, body))) || (add && test(WEAK_MATCHER, body));
+      case 'SUPPRESSION_ADDED':
+        return add && (test(LINT_SUPPRESSION, body) || test(TS_SUPPRESSION, body) || test(ANY, body));
+      case 'ENV_BRANCH':
+        return add && ENV_BRANCH.some((re) => re.test(body));
+      case 'THRESHOLD_LOWERED':
+        return (add || del) && test(THRESHOLD, body);
+      default:
+        return add || del;
+    }
+  };
+  const hunks: string[][] = [];
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@') || hunks.length === 0) hunks.push([]);
+    hunks[hunks.length - 1].push(line);
+  }
+  const out: string[] = [];
+  for (const hunk of hunks.filter((h) => h.some(relevant))) {
+    if (out.length >= maxLines) {
+      out.push('... (more matching hunks)');
+      break;
+    }
+    out.push(...hunk.slice(0, Math.max(5, maxLines - out.length)));
+  }
+  return out.length > 0 ? out.join('\n') : '(no matching lines in patch)';
+}

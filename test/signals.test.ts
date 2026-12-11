@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, isSourceFile, isTestFile, type PrFile } from '../src/signals.ts';
+import { classify, isSourceFile, isTestFile, relevantHunks, type PrFile } from '../src/signals.ts';
 
 const file = (filename: string, patch: string, status = 'modified'): PrFile => ({
   filename,
@@ -136,4 +136,11 @@ test('generated files are ignored', () => {
   ]);
   assert.equal(r.signals.generatedFilesChanged, 2);
   assert.deepEqual(r.flags, []);
+});
+
+test('relevantHunks keeps only hunks with lines the flag reacts to', () => {
+  const patch = '@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n@@ -10,2 +10,2 @@\n-  expect(x).toBe(3);\n+  expect(x).toBeDefined();';
+  const out = relevantHunks(patch, 'ASSERT_WEAKENED');
+  assert.ok(out.includes('toBeDefined'));
+  assert.ok(!out.includes('const a'));
 });
