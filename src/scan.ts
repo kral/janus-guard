@@ -18,6 +18,12 @@ export interface ScanRecord {
 
 const DAY = 86_400_000;
 
+/** Canonical owner/name: renamed repositories redirect in the REST API but not in search. */
+export async function canonicalRepo(gh: GitHub, repo: string): Promise<string> {
+  const info = await gh.get<{ full_name: string }>(`/repos/${repo}`);
+  return info.full_name;
+}
+
 /** Merged PRs in the configured window, newest first, each classified by agent evidence. */
 export async function scanWindow(gh: GitHub, repo: string, config: AuditConfig, maxScan: number): Promise<ScanRecord[]> {
   const since = config.window.since;

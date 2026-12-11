@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import type { Group } from './agent.ts';
 import { GitHub } from './github.ts';
-import { scanControl, scanWindow, type ScanRecord } from './scan.ts';
+import { canonicalRepo, scanControl, scanWindow, type ScanRecord } from './scan.ts';
 import { classify, type Classification, type PrFile } from './signals.ts';
 import { loadConfig, rng, sample, selectedRepos, writeJsonl } from './util.ts';
 
@@ -25,8 +25,9 @@ async function main(): Promise<void> {
   const scanned: ScanRecord[] = [];
   const prs: PrRecord[] = [];
 
-  for (const repo of repos) {
-    console.log(`scan ${repo}`);
+  for (const configured of repos) {
+    const repo = await canonicalRepo(gh, configured);
+    console.log(`scan ${repo}${repo === configured ? '' : ` (configured as ${configured})`}`);
     const window = await scanWindow(gh, repo, config, config.maxScanPerRepo);
     const control = await scanControl(gh, repo, config, Math.max(100, config.sample.humanPre2022 * 5));
     scanned.push(...window, ...control);
