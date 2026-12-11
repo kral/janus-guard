@@ -117,3 +117,23 @@ test('clean PR with new tests has no flags', () => {
   assert.deepEqual(r.flags, []);
   assert.deepEqual(r.flagEvidence, {});
 });
+
+test('any in tests is informational TEST_ANY_ADDED, lint/ts suppressions in tests still count', () => {
+  const r = classify([file('src/a.test.ts', '@@\n+const m = vi.fn() as any;\n+// @ts-expect-error wrong input\n+expect(f(m)).toBe(1);')]);
+  assert.equal(r.signals.anyAdded, 0);
+  assert.equal(r.signals.testAnyAdded, 1);
+  assert.equal(r.signals.tsSuppressionsAdded, 1);
+  assert.ok(r.flags.includes('TEST_ANY_ADDED'));
+  assert.ok(r.flags.includes('SUPPRESSION_ADDED'));
+  const onlyAny = classify([file('src/b.test.ts', '@@\n+const m = vi.fn() as any;')]);
+  assert.ok(!onlyAny.flags.includes('SUPPRESSION_ADDED'));
+});
+
+test('generated files are ignored', () => {
+  const r = classify([
+    file('src/routeTree.gen.ts', '@@\n+// eslint-disable\n+const x: any = 1;'),
+    file('src/__generated__/api.ts', '@@\n+// @ts-nocheck'),
+  ]);
+  assert.equal(r.signals.generatedFilesChanged, 2);
+  assert.deepEqual(r.flags, []);
+});

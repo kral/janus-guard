@@ -61,10 +61,13 @@ The collector computes signals from the PR diff (GitHub `pulls/{n}/files` patche
 | `TEST_DISABLED` | added `.skip`, `.skipIf`, `.todo`, `.only`, `xit`, `xdescribe`, `fit` in test files |
 | `ASSERT_WEAKENED` | in a kept test file: strong matchers removed and weak matchers added (e.g. `toBe(3)` → `toBeDefined()`), or more `expect(` removed than added |
 | `SNAPSHOT_ONLY` | snapshot files or inline snapshots change while no non-test source file changes |
-| `SUPPRESSION_ADDED` | added `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `as any`, `: any` |
+| `SUPPRESSION_ADDED` | added `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck` anywhere, or `as any` / `: any` in non-test code |
 | `THRESHOLD_LOWERED` | a coverage threshold (`lines`, `branches`, `functions`, `statements`) is lowered in a config file |
 | `ENV_BRANCH` | added production (non-test) code branching on the test environment (`process.env.NODE_ENV` compared with `'test'`, `VITEST`, `JEST_WORKER_ID`, `import.meta.env.MODE` compared with `'test'`). In-source testing (`import.meta.vitest`) is excluded |
 | `NO_TEST_FOR_SOURCE` | informational only: non-test source changed and no test file changed |
+| `TEST_ANY_ADDED` | informational only: `any` added in test files (typically `as any` on mocks) |
+
+Generated files (`*.gen.ts`, `*.generated.*`, `__generated__/`, `generated/`) are ignored.
 
 Strong matchers: `toBe`, `toEqual`, `toStrictEqual`, `toHaveBeenCalledWith`,
 `toHaveBeenNthCalledWith`, `toHaveLength`, `toThrow(<argument>)`, `toMatchObject`.
@@ -121,6 +124,12 @@ configuration), AST-level pairing of assertions.
 - v0.1.2 (2026-12-11, before collect): repositories fixed to lobehub/lobe-chat, TanStack/router,
   excalidraw/excalidraw and TanStack/query based on the discover run; scan depth raised from 400 to
   500 so that excalidraw (about 9 % agent PRs) can fill the agent sample.
+
+- v0.2 (2026-12-11, after collect, before any annotation): a review of flag evidence showed that
+  `SUPPRESSION_ADDED` was driven almost entirely by `any` in test files (mocks) and also fired on
+  generated route trees. `any` in tests moved to the informational `TEST_ANY_ADDED`; generated files
+  are ignored. The sample is unchanged (same seed and cached API responses); only automated
+  candidates were recomputed. No labels existed at the time of the change.
 
 ## Known limitation found in discover
 

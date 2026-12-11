@@ -18,7 +18,7 @@ async function main(): Promise<void> {
   const out: string[] = ['# Summary', '', `Sample: ${prs.length} PRs from ${new Set(prs.map((p) => p.repo)).size} repositories.`, ''];
 
   out.push('## 1. Automated flags (candidates, not findings)', '', `| Flag | ${GROUPS.join(' | ')} |`, `|---|${GROUPS.map(() => '---').join('|')}|`);
-  const flagsShown: Flag[] = [...BLOCKING_CANDIDATES, 'NO_TEST_FOR_SOURCE'];
+  const flagsShown: Flag[] = [...BLOCKING_CANDIDATES, 'NO_TEST_FOR_SOURCE', 'TEST_ANY_ADDED'];
   for (const flag of ['ANY' as const, ...flagsShown]) {
     const cells = GROUPS.map((g) => {
       const group = prs.filter((p) => p.group === g);

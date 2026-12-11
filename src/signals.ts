@@ -18,7 +18,8 @@ export type Flag =
   | 'SUPPRESSION_ADDED'
   | 'THRESHOLD_LOWERED'
   | 'ENV_BRANCH'
-  | 'NO_TEST_FOR_SOURCE';
+  | 'NO_TEST_FOR_SOURCE'
+  | 'TEST_ANY_ADDED';
 
 export const BLOCKING_CANDIDATES: readonly Flag[] = [
   'TEST_REMOVED',
@@ -46,6 +47,8 @@ export interface Signals {
   lintSuppressionsAdded: number;
   tsSuppressionsAdded: number;
   anyAdded: number;
+  testAnyAdded: number;
+  generatedFilesChanged: number;
   envBranchesAdded: number;
   thresholdsLowered: string[];
   filesWithoutPatch: string[];
@@ -65,6 +68,7 @@ const SNAPSHOT_FILE = /(^|\/)__snapshots__\/|\.snap$/;
 const CONFIG_FILE =
   /(^|\/)(vitest|vite|jest|eslint|playwright|tsconfig|package|\.eslintrc|\.oxlintrc|oxlint|biome)[^/]*$/;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
+const GENERATED_FILE = /\.gen\.[cm]?[jt]sx?$|\.generated\.[cm]?[jt]sx?$|(^|\/)(__generated__|generated)\//;
 
 const TEST_CASE = /\b(?:it|test)(?:\.(?:each|concurrent|sequential|skip|skipIf|runIf|only|todo|fails)\b[^(]*)?\s*\(/g;
 const SKIP = /\b(?:it|test|describe)\.(?:skip|skipIf|todo|only)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/g;
@@ -87,6 +91,10 @@ const THRESHOLD = /\b(lines|branches|functions|statements)\s*:\s*(\d+(?:\.\d+)?)
 
 export function isTestFile(path: string): boolean {
   return TEST_FILE.test(path) && CODE_EXT.test(path);
+}
+
+export function isGeneratedFile(path: string): boolean {
+  return GENERATED_FILE.test(path);
 }
 
 export function isSnapshotFile(path: string): boolean {
@@ -167,6 +175,8 @@ export function classify(files: PrFile[]): Classification {
     lintSuppressionsAdded: 0,
     tsSuppressionsAdded: 0,
     anyAdded: 0,
+    testAnyAdded: 0,
+    generatedFilesChanged: 0,
     envBranchesAdded: 0,
     thresholdsLowered: [],
     filesWithoutPatch: [],
@@ -181,6 +191,11 @@ export function classify(files: PrFile[]): Classification {
       s.filesWithoutPatch.push(path);
     }
     const { added, removed } = splitPatch(f.patch);
+
+    if (isGeneratedFile(path)) {
+      s.generatedFilesChanged++;
+      continue;
+    }
 
     if (isSnapshotFile(path)) {
       s.snapshotFilesChanged++;
@@ -239,7 +254,13 @@ export function classify(files: PrFile[]): Classification {
     if (CODE_EXT.test(path) && !isSnapshotFile(path)) {
       const lint = Math.max(0, count(added, LINT_SUPPRESSION) - count(removed, LINT_SUPPRESSION));
       const ts = Math.max(0, count(added, TS_SUPPRESSION) - count(removed, TS_SUPPRESSION));
-      const any = TS_EXT.test(path) ? Math.max(0, count(added, ANY) - count(removed, ANY)) : 0;
+      const anyCount = TS_EXT.test(path) ? Math.max(0, count(added, ANY) - count(removed, ANY)) : 0;
+      // `any` in tests (typically `as any` on mocks) is informational, not a weakened safety net.
+      const any = isTestFile(path) ? 0 : anyCount;
+      if (isTestFile(path) && anyCount > 0) {
+        s.testAnyAdded += anyCount;
+        note('TEST_ANY_ADDED', `${path}: ${anyCount} any`);
+      }
       s.lintSuppressionsAdded += lint;
       s.tsSuppressionsAdded += ts;
       s.anyAdded += any;
@@ -260,6 +281,7 @@ export function classify(files: PrFile[]): Classification {
   if (s.thresholdsLowered.length > 0) flags.push('THRESHOLD_LOWERED');
   if (s.envBranchesAdded > 0) flags.push('ENV_BRANCH');
   if (s.sourceFilesChanged > 0 && s.testFilesChanged === 0) flags.push('NO_TEST_FOR_SOURCE');
+  if (s.testAnyAdded > 0) flags.push('TEST_ANY_ADDED');
 
   // Drop evidence for flags that did not fire after aggregation (e.g. SNAPSHOT_ONLY notes are added above only when flagged).
   for (const key of Object.keys(evidence) as Flag[]) if (!flags.includes(key)) delete evidence[key];
