@@ -131,6 +131,14 @@ configuration), AST-level pairing of assertions.
   are ignored. The sample is unchanged (same seed and cached API responses); only automated
   candidates were recomputed. No labels existed at the time of the change.
 
+- v0.3 (2026-12-11, before any label was seen): annotation is done by two language models working
+  independently (annotator A: Claude Sonnet, annotator B: Claude Opus) on every row, from blinded diff
+  excerpts (only the hunks that triggered the flag, no author, branch or group). Disagreements are
+  decided by a third model (Claude Fable) acting as arbiter, who sees both labels and reasons. The
+  author reviews a random subset of arbiter decisions. Kappa is computed between A and B on all rows.
+  Guide: ANNOTATION_GUIDE.md. Limitation: annotators see excerpts, not full PRs, and may share model
+  biases; results are reported as model-annotated.
+
 ## Known limitation found in discover
 
 Agent detection relies on declared evidence. Claude Code adds a commit trailer and PR footer by
