@@ -29,14 +29,14 @@ async function main(): Promise<void> {
     }
   }
 
-  const header = ['id', 'diff_url', 'flag', 'evidence', 'double_coded', 'label_a', 'label_b', 'notes'];
+  const header = ['id', 'diff_url', 'flag', 'evidence', 'double_coded', 'label_a', 'label_b', 'label_final', 'notes'];
   const rows: string[][] = [];
   for (const pr of sample([...flagged, ...unflagged], flagged.length + unflagged.length, random)) {
     const id = ids.get(`${pr.repo}#${pr.number}`)!;
     const flags = pr.flags.filter((f) => BLOCKING_CANDIDATES.includes(f));
     const entries = flags.length > 0 ? flags.map((f) => [f, (pr.flagEvidence[f] ?? []).join(' | ')]) : [['NONE', 'no automated flag: record any missed weakening as missed:<FLAG>']];
     for (const [flag, ev] of entries) {
-      rows.push([id, `${pr.url}/files`, flag, ev, doubleCoded.has(pr.url) ? 'yes' : 'no', '', '', '']);
+      rows.push([id, `${pr.url}/files`, flag, ev, doubleCoded.has(pr.url) ? 'yes' : 'no', '', '', '', '']);
     }
   }
 

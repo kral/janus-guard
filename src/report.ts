@@ -58,26 +58,29 @@ async function main(): Promise<void> {
       const key = new Map(parseCsv(keyText).slice(1).map((r) => [r[0], r[3]]));
       out.push('', '## 2. Manual annotation', '', `${labelled.length} labelled rows.`, '');
       const confirmed = (label: string) => label.trim().toLowerCase() === 'confirmed' || label.trim().toLowerCase().startsWith('missed:');
-      const byPr = new Map<string, { group: string; a: boolean; b: boolean | null }>();
+      const byPr = new Map<string, { group: string; a: boolean; b: boolean | null; final: boolean }>();
       for (const r of labelled) {
         const id = r[col('id')];
-        const entry = byPr.get(id) ?? { group: key.get(id) ?? '?', a: false, b: null };
+        const entry = byPr.get(id) ?? { group: key.get(id) ?? '?', a: false, b: null, final: false };
+        const finalLabel = col('label_final') >= 0 && r[col('label_final')] ? r[col('label_final')] : r[col('label_a')];
+        entry.final ||= confirmed(finalLabel);
         entry.a ||= confirmed(r[col('label_a')]);
         if (r[col('label_b')]) entry.b = (entry.b ?? false) || confirmed(r[col('label_b')]);
         byPr.set(id, entry);
       }
-      out.push('### Confirmed weakening rate per group (annotator A)', '', '| Group | PRs with confirmed weakening |', '|---|---|');
+      out.push('### Confirmed weakening rate per group (final label: arbiter where annotators disagreed)', '', '| Group | PRs with confirmed weakening |', '|---|---|');
       for (const g of GROUPS) {
         const sampled = prs.filter((p) => p.group === g).length;
-        const hits = [...byPr.values()].filter((e) => e.group === g && e.a).length;
+        const hits = [...byPr.values()].filter((e) => e.group === g && e.final).length;
         out.push(`| ${g} | ${rate(hits, sampled)} |`);
       }
       out.push('', 'Denominator = all sampled PRs of the group (unflagged PRs count as no weakening unless an annotator recorded `missed:`).');
 
-      out.push('', '### Precision of automated flags', '', '| Flag | confirmed / labelled |', '|---|---|');
+      out.push('', '### Precision of automated flags (final label)', '', '| Flag | confirmed / labelled |', '|---|---|');
       for (const flag of BLOCKING_CANDIDATES) {
         const rowsForFlag = labelled.filter((r) => r[col('flag')] === flag);
-        out.push(`| ${flag} | ${rate(rowsForFlag.filter((r) => confirmed(r[col('label_a')])).length, rowsForFlag.length)} |`);
+        const fin = (r: string[]) => (col('label_final') >= 0 && r[col('label_final')] ? r[col('label_final')] : r[col('label_a')]);
+        out.push(`| ${flag} | ${rate(rowsForFlag.filter((r) => confirmed(fin(r))).length, rowsForFlag.length)} |`);
       }
 
       const pairs = [...byPr.values()].filter((e) => e.b !== null).map((e) => [e.a, e.b as boolean] as [boolean, boolean]);
