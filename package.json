@@ -2,7 +2,7 @@
   "name": "janus-guard",
   "version": "0.1.0",
   "private": true,
-  "description": "Public audit of how AI coding agents change tests and safety nets in merged React/TypeScript pull requests.",
+  "description": "Explain or fix: a deterministic CI guard against unexplained weakening of tests and checks, plus a public audit of agent vs human pull requests.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -14,10 +14,24 @@
     "report": "node --experimental-strip-types src/report.ts",
     "sample": "node --experimental-strip-types src/sample.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "guard": "node --experimental-strip-types src/cli.ts check",
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.8.0"
-  }
+  },
+  "bin": {
+    "janus-guard": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "action.yml",
+    "README.md",
+    "METHODOLOGY.md",
+    "LICENSE"
+  ]
 }

@@ -342,3 +342,33 @@ export function relevantHunks(patch: string | undefined, flag: Flag, maxLines = 
   }
   return out.length > 0 ? out.join('\n') : '(no matching lines in patch)';
 }
+
+export interface TestFileDelta {
+  path: string;
+  deleted: boolean;
+  casesRemoved: number;
+  casesAdded: number;
+  expectsRemoved: number;
+  expectsAdded: number;
+  downgrades: number;
+  skipsAdded: number;
+}
+
+/** Per-file test changes, for files that are test files. */
+export function testFileDelta(f: PrFile): TestFileDelta {
+  const { added, removed } = splitPatch(f.patch);
+  const strongLost = Math.max(0, count(removed, STRONG_MATCHER) - count(added, STRONG_MATCHER));
+  const weakGained = Math.max(0, count(added, WEAK_MATCHER) - count(removed, WEAK_MATCHER));
+  return {
+    path: f.filename,
+    deleted: f.status === 'removed',
+    casesRemoved: count(removed, TEST_CASE),
+    casesAdded: count(added, TEST_CASE),
+    expectsRemoved: count(removed, EXPECT),
+    expectsAdded: count(added, EXPECT),
+    downgrades: Math.min(strongLost, weakGained),
+    skipsAdded: Math.max(0, count(added, SKIP) - count(removed, SKIP)),
+  };
+}
+
+export const PATTERNS = { LINT_SUPPRESSION, TS_SUPPRESSION, ANY, ENV_BRANCH, TS_EXT } as const;

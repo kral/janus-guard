@@ -1,0 +1,32 @@
+name: janus-guard
+description: Explain or fix weakened safety nets (removed or weakened tests, skipped tests, suppressions without a reason) in a pull request.
+branding:
+  icon: shield
+  color: gray-dark
+inputs:
+  base:
+    description: Base ref to compare against (default: the pull request base branch, else origin/main)
+    required: false
+    default: ''
+  warn-only:
+    description: Report findings without failing the check
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: janus-guard check
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_WARN_ONLY: ${{ inputs.warn-only }}
+        PR_BASE: ${{ github.base_ref }}
+      run: |
+        base="${INPUT_BASE:-${PR_BASE:+origin/$PR_BASE}}"
+        args=(check --head HEAD)
+        [ -n "$base" ] && args+=(--base "$base")
+        [ "$INPUT_WARN_ONLY" = "true" ] && args+=(--warn-only)
+        node --experimental-strip-types --no-warnings "$GITHUB_ACTION_PATH/src/cli.ts" "${args[@]}"

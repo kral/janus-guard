@@ -3,3 +3,4 @@ node_modules/
 data/
 reports/
 annotation/
+dist/

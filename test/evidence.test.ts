@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { evaluate, removedSymbols, trailer } from '../src/evidence.ts';
+import type { PrFile } from '../src/signals.ts';
+
+const file = (filename: string, patch: string, status = 'modified'): PrFile => ({ filename, status, additions: 0, deletions: 0, patch });
+const errors = (files: PrFile[], declarations: string[] = []) =>
+  evaluate({ files, declarations }).filter((f) => f.severity === 'error');
+
+const removedTest = file(
+  'src/color.test.ts',
+  "@@\n import { normalize } from './color';\n-test('normalizes hex', () => {\n-  expect(normalize('#FFF')).toBe('#ffffff');\n-});",
+);
+
+test('removed test without reason is an error with a fix', () => {
+  const e = errors([removedTest]);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].rule, 'test-removed');
+  assert.match(e[0].fix ?? '', /Test-Removed:/);
+});
+
+test('removed test is justified automatically when the tested function is removed', () => {
+  const findings = evaluate({
+    files: [removedTest, file('src/color.ts', '@@\n-export function normalize(c: string) {\n-  return c.toLowerCase();\n-}')],
+    declarations: [],
+  });
+  assert.equal(findings.filter((f) => f.severity === 'error').length, 0);
+  assert.match(findings[0].message, /tested code was removed.*normalize/);
+});
+
+test('a function that is removed and declared again (moved) does not justify', () => {
+  const files = [
+    file('src/a.ts', '@@\n-export function normalize() {}'),
+    file('src/b.ts', '@@\n+export function normalize() {}'),
+  ];
+  assert.equal(removedSymbols(files).has('normalize'), false);
+});
+
+test('deleted test file is justified when the module under test is deleted', () => {
+  const files = [
+    file('packages/x/tests/colorInput.test.ts', "@@\n-import { normalizeInputColor } from '../src/colorInput';\n-test('a', () => {});", 'removed'),
+    file('packages/x/src/colorInput.ts', '@@\n-const normalizeInputColor = () => 1;\n-export default normalizeInputColor;', 'removed'),
+  ];
+  assert.equal(errors(files).length, 0);
+});
+
+test('tests moved to another file are justified', () => {
+  const files = [
+    file('src/a.test.ts', "@@\n-test('keeps cache', () => {\n-  expect(x()).toBe(1);\n-});"),
+    file('src/cache.test.ts', "@@\n+test('keeps cache', () => {\n+  expect(x()).toBe(1);\n+});", 'added'),
+  ];
+  assert.equal(errors(files).length, 0);
+});
+
+test('Test-Removed trailer explains a removal', () => {
+  assert.equal(errors([removedTest], ['fix: drop legacy\n\nTest-Removed: hex input is no longer accepted by the API']).length, 0);
+  assert.equal(errors([removedTest], ['Test-Removed: x']).length, 1, 'too short reason does not count');
+});
+
+test('weakened matcher needs a reason', () => {
+  const e = errors([file('src/sum.test.ts', '@@\n-  expect(sum(1, 2)).toBe(3);\n+  expect(sum(1, 2)).toBeDefined();')]);
+  assert.equal(e[0].rule, 'assert-weakened');
+});
+
+test('skip needs Test-Disabled', () => {
+  const f = file('src/a.test.ts', "@@\n-it('x', () => {});\n+it.skip('x', () => {});");
+  assert.equal(errors([f])[0].rule, 'test-disabled');
+  assert.equal(errors([f], ['Test-Disabled: flaky on CI, see #123']).length, 0);
+});
+
+test('suppressions need an inline reason', () => {
+  const bad = errors([file('src/a.ts', '@@\n+// eslint-disable-next-line no-console\n+// @ts-expect-error\n+const x = y as any;')]);
+  assert.deepEqual(bad.map((e) => e.rule).sort(), ['any-without-reason', 'suppression-without-reason', 'suppression-without-reason']);
+  const good = errors([
+    file('src/a.ts', '@@\n+// eslint-disable-next-line no-console -- CLI output\n+// @ts-expect-error library types miss the overload\n+// payload is untyped JSON from the plugin API\n+const x = y as any;'),
+  ]);
+  assert.equal(good.length, 0);
+});
+
+test('any in tests and generated files is not reported', () => {
+  assert.equal(errors([file('src/a.test.ts', '@@\n+const m = vi.fn() as any;'), file('src/routeTree.gen.ts', '@@\n+const x: any = 1;')]).length, 0);
+});
+
+test('env branch is only a warning', () => {
+  const findings = evaluate({ files: [file('src/api.ts', "@@\n+if (process.env.NODE_ENV === 'test') return MOCK;")], declarations: [] });
+  assert.deepEqual(findings.map((f) => f.severity), ['warning']);
+});
+
+test('trailer parsing', () => {
+  assert.equal(trailer(['body\n\nTest-Removed: feature removed in #12'], 'Test-Removed'), 'feature removed in #12');
+  assert.equal(trailer(['no trailer'], 'Test-Removed'), null);
+});
+
+test('directives inside string literals are ignored', () => {
+  assert.equal(errors([file('src/fixture.ts', "@@\n+const patch = '+// eslint-disable\\n+// @ts-ignore';")]).length, 0);
+});

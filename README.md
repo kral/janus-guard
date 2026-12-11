@@ -2,6 +2,59 @@
 
 > Janus looks back and forward at once – at the base and at the head of a pull request.
 
+## Evidence mode: explain or fix
+
+`janus-guard check` fails a change that weakens a safety net **without a reason**:
+
+| Change | Passes automatically when | Otherwise |
+|---|---|---|
+| test case or test file removed, assertions removed or weakened (`toBe(3)` → `toBeDefined()`) | the tested function/module was removed in the same change, or the same tests were added elsewhere | add `Test-Removed: <reason>` to the PR description or a commit message, or restore the test |
+| test disabled (`skip`, `only`, `todo`) | – | add `Test-Disabled: <reason, ideally an issue link>` |
+| `eslint-disable`, `@ts-ignore`, `@ts-expect-error` | the directive carries a reason (`-- reason`, text after the directive) | add the reason or fix the error |
+| `any` in product code | a comment on the same or previous line explains it | use a precise type or `unknown`, or explain it |
+| production code branching on the test environment, snapshot-only updates | – | warning only |
+
+Why not simply block? The audit below showed that automated flags are right only 32–58 % of the time:
+half of the removals are legitimate. Asking for one line of reason makes false alarms cheap and
+real weakening visible, for humans and coding agents alike. Generated files are ignored.
+
+### GitHub Actions
+
+```yaml
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]   # 'edited': re-check when the description gains a reason
+jobs:
+  janus-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: kral/janus-guard@main
+        # with: { warn-only: 'true' }   # report without failing while you roll it out
+```
+
+### Locally, in pre-commit or in an agent hook
+
+```sh
+npm i -D github:kral/janus-guard
+npx janus-guard check --base origin/main            # working tree incl. uncommitted and untracked files
+npx janus-guard check --base origin/main --head HEAD --format json
+```
+
+For Claude Code, a `Stop` hook gives the agent the findings before it reports the task as done
+(exit code 2 returns stderr to the agent; check the current hooks documentation for your version):
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "npx janus-guard check --base origin/main >&2 || exit 2" }] }]
+  }
+}
+```
+
+## The audit
+
 **Do AI coding agents quietly weaken the safety nets of a codebase?** This repository is a public,
 pre-registered audit of merged React/TypeScript pull requests: deleted or skipped tests, weakened
 assertions (`toBe(3)` → `toBeDefined()`), snapshot-only updates, new `eslint-disable` / `@ts-ignore`
@@ -12,7 +65,8 @@ A negative result is a valid result. Depending on the numbers, the checks may la
 deterministic CI guard next to [vitest-guard](https://github.com/kral/vitest-guard).
 
 - **Method:** [METHODOLOGY.md](METHODOLOGY.md) (fixed before data collection)
-- **Status:** v0.1 – tooling ready, no data collected yet
+- **Status:** first collection and model-based annotation done (2026-12-11); results are shared with
+  maintainers of the audited repositories before publication
 
 ## How it works
 
