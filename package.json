@@ -18,7 +18,8 @@
     "guard": "node --experimental-strip-types src/cli.ts check",
     "build": "tsc -p tsconfig.build.json",
     "prepare": "tsc -p tsconfig.build.json",
-    "replay": "node --experimental-strip-types src/replay.ts"
+    "replay": "node --experimental-strip-types src/replay.ts",
+    "find": "node --experimental-strip-types src/find.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

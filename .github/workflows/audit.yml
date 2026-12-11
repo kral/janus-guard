@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: discover = screen candidate repositories; collect = sample, classify, build annotation sheet and report; replay = run evidence mode over merged history
+        description: discover = screen candidate repositories; collect = sample, classify, build annotation sheet and report; replay = run evidence mode over merged history; find = search small and medium React/TS projects with agent PRs
         type: choice
-        options: [discover, collect, replay]
+        options: [discover, collect, replay, find]
         default: discover
       repos:
         description: Optional comma-separated owner/name list (overrides audit.config.json)
@@ -45,9 +45,14 @@ jobs:
       - run: npm test
       - uses: actions/cache@v4
         with:
-          path: .cache/github
+          # API responses and replay results of merged changes are kept between runs (results carry a rules version)
+          path: |
+            .cache/github
+            .cache/replay
           key: github-api-${{ inputs.mode }}-${{ github.run_id }}
-          restore-keys: github-api-${{ inputs.mode }}-
+          restore-keys: |
+            github-api-${{ inputs.mode }}-
+            github-api-
       - name: Discover
         if: inputs.mode == 'discover'
         run: npm run discover
@@ -63,10 +68,13 @@ jobs:
       - name: Replay
         if: inputs.mode == 'replay'
         run: npm run replay
+      - name: Find
+        if: inputs.mode == 'find'
+        run: npm run find
       - name: Job summary
         if: always()
         run: |
-          for f in reports/discover.md reports/summary.md reports/replay.md; do
+          for f in reports/discover.md reports/summary.md reports/replay.md reports/find.md; do
             if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
           done
       - uses: actions/upload-artifact@v4

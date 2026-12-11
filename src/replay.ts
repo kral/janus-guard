@@ -9,7 +9,8 @@
 // REPLAY_SINCE (default config window.since), GITHUB_TOKEN (optional, for PR descriptions).
 // Output: data/replay.jsonl, reports/replay.md. Per-PR rows stay in the artifact; the report is aggregate.
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { detectAgent, type Group } from './agent.ts';
@@ -34,6 +35,30 @@ interface ReplayRow {
   findings: Finding[];
 }
 
+// Results of merged changes do not change; they are stored per commit and reused until the rules change.
+const RESULTS_DIR = process.env.REPLAY_CACHE_DIR ?? '.cache/replay';
+const RULES_VERSION = createHash('sha256')
+  .update(await Promise.all(['evidence.ts', 'signals.ts', 'gitdiff.ts', 'agent.ts'].map((f) => readFile(new URL(f, import.meta.url), 'utf8'))).then((t) => t.join('\0')))
+  .update(JSON.stringify((await loadConfig()).rules))
+  .digest('hex')
+  .slice(0, 16);
+let reused = 0;
+
+async function stored(repo: string, sha: string): Promise<ReplayRow | null | undefined> {
+  try {
+    const v = JSON.parse(await readFile(join(RESULTS_DIR, repo.replace('/', '__'), `${sha}.json`), 'utf8'));
+    return v.version === RULES_VERSION ? (v.row as ReplayRow | null) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function store(repo: string, sha: string, row: ReplayRow | null): Promise<void> {
+  const dir = join(RESULTS_DIR, repo.replace('/', '__'));
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, `${sha}.json`), JSON.stringify({ version: RULES_VERSION, row }));
+}
+
 const git = (cwd: string, args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 
@@ -47,6 +72,12 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
   for (const entry of log.slice(0, max)) {
     const [sha, date, email, message] = entry.replace(/^\n/, '').split('\x1f');
     if (!sha || !message) continue;
+    const known = await stored(repo, sha);
+    if (known !== undefined) {
+      reused++;
+      if (known) rows.push(known);
+      continue;
+    }
     try {
       git(dir, ['rev-parse', '--verify', '--quiet', `${sha}^`]);
     } catch {
@@ -73,7 +104,10 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
       config.rules,
       config.controlBefore,
     );
-    if (verdict.group === 'dependency-bot') continue;
+    if (verdict.group === 'dependency-bot') {
+      await store(repo, sha, null);
+      continue;
+    }
     let findings: Finding[];
     try {
       findings = evaluate({
@@ -85,7 +119,7 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
       continue;
     }
     const s = summarise(findings);
-    rows.push({
+    const row: ReplayRow = {
       repo,
       sha,
       pr: Number.isFinite(prNumber) ? prNumber : null,
@@ -98,7 +132,9 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
       explained: s.ok,
       rules: [...new Set(findings.filter((f) => f.severity === 'error').map((f) => f.rule))],
       findings: findings.filter((f) => f.severity !== 'ok' || f.rule.startsWith('test')),
-    });
+    };
+    await store(repo, sha, row);
+    rows.push(row);
   }
   await rm(dir, { recursive: true, force: true });
   return rows;
@@ -150,4 +186,4 @@ await mkdir('data', { recursive: true });
 await mkdir('reports', { recursive: true });
 await writeJsonl('data/replay.jsonl', rows);
 await writeFile('reports/replay.md', report(rows, names));
-console.log(`done: ${rows.length} changes, ${gh.requests} API requests`);
+console.log(`done: ${rows.length} changes (${reused} reused from earlier runs, rules ${RULES_VERSION}), ${gh.requests} API requests`);

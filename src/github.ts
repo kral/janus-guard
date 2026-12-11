@@ -101,11 +101,12 @@ export class GitHub {
     return out;
   }
 
-  async search<T>(query: string, maxItems: number): Promise<T[]> {
+  /** `cacheTag` becomes part of the cached URL: pass a date for result sets that can still grow. */
+  async search<T>(query: string, maxItems: number, cacheTag = ''): Promise<T[]> {
     const out: T[] = [];
     for (let page = 1; out.length < maxItems && page <= 10; page++) {
       const res = await this.get<{ items: T[] }>(
-        `/search/issues?q=${encodeURIComponent(query)}&sort=created&order=desc&per_page=100&page=${page}`,
+        `/search/issues?q=${encodeURIComponent(query)}&sort=created&order=desc&per_page=100&page=${page}${cacheTag ? `&t=${cacheTag}` : ''}`,
       );
       out.push(...res.items);
       if (res.items.length < 100) break;
