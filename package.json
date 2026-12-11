@@ -1,0 +1,23 @@
+{
+  "name": "janus-guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Public audit of how AI coding agents change tests and safety nets in merged React/TypeScript pull requests.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "collect": "node --experimental-strip-types src/collect.ts",
+    "discover": "node --experimental-strip-types src/discover.ts",
+    "report": "node --experimental-strip-types src/report.ts",
+    "sample": "node --experimental-strip-types src/sample.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.0"
+  }
+}

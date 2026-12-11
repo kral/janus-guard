@@ -1,0 +1,53 @@
+{
+  "window": { "since": "2025-06-01", "until": "2026-11-30" },
+  "controlBefore": "2022-01-01",
+  "maxScanPerRepo": 400,
+  "sample": { "agent": 40, "human": 40, "humanPre2022": 20 },
+  "seed": 20261211,
+  "repos": [],
+  "candidates": [
+    "excalidraw/excalidraw",
+    "TanStack/query",
+    "TanStack/router",
+    "lobehub/lobe-chat",
+    "toeverything/AFFiNE",
+    "calcom/cal.com",
+    "shadcn-ui/ui",
+    "vercel/ai"
+  ],
+  "rules": {
+    "agentBots": [
+      "Copilot",
+      "copilot-swe-agent[bot]",
+      "devin-ai-integration[bot]",
+      "cursor[bot]",
+      "cursoragent",
+      "claude[bot]",
+      "chatgpt-codex-connector[bot]",
+      "google-labs-jules[bot]",
+      "openhands-agent",
+      "sweep-ai[bot]"
+    ],
+    "dependencyBots": [
+      "dependabot[bot]",
+      "renovate[bot]",
+      "renovate-bot",
+      "github-actions[bot]",
+      "changeset-bot[bot]"
+    ],
+    "branchPrefixes": ["copilot/", "codex/", "cursor/", "claude/", "devin/", "jules/", "openhands/"],
+    "trailerPatterns": [
+      "^Co-authored-by:\\s*(Claude|Copilot|Cursor|Devin|Codex|Jules|OpenHands)\\b.*$",
+      "^Co-authored-by:.*<(noreply@anthropic\\.com|cursoragent@cursor\\.com)>\\s*$"
+    ],
+    "bodyPatterns": [
+      "Generated with \\[?Claude Code",
+      "Created by \\[?Cursor",
+      "Devin run:",
+      "Link to Devin run",
+      "Codex Task"
+    ],
+    "commitAuthorEmails": ["cursoragent@cursor.com", "noreply@anthropic.com"]
+  },
+  "notes": "candidates are unverified suggestions: run the discover workflow, then copy 3-5 repos that use React + Vitest and have enough agent PRs into 'repos'. Agent bot logins and patterns must be checked against the discover output (top authors and evidence) before collect."
+}

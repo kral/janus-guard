@@ -1,0 +1,72 @@
+name: audit
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: discover = screen candidate repositories; collect = sample, classify, build annotation sheet and report
+        type: choice
+        options: [discover, collect]
+        default: discover
+      repos:
+        description: Optional comma-separated owner/name list (overrides audit.config.json)
+        required: false
+        default: ''
+      discover_scan:
+        description: Merged PRs to scan per repository in discover mode
+        required: false
+        default: '100'
+permissions:
+  contents: read
+concurrency:
+  group: audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      # Fine-grained PAT with public read-only access (5,000 requests/hour); falls back to the
+      # workflow token (1,000 requests/hour), which is enough only for a small discover run.
+      GITHUB_TOKEN: ${{ secrets.AUDIT_TOKEN || github.token }}
+      REPOS: ${{ inputs.repos }}
+      DISCOVER_SCAN: ${{ inputs.discover_scan }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - uses: actions/cache@v4
+        with:
+          path: .cache/github
+          key: github-api-${{ inputs.mode }}-${{ github.run_id }}
+          restore-keys: github-api-${{ inputs.mode }}-
+      - name: Discover
+        if: inputs.mode == 'discover'
+        run: npm run discover
+      - name: Collect
+        if: inputs.mode == 'collect'
+        run: npm run collect
+      - name: Annotation sheet
+        if: inputs.mode == 'collect'
+        run: npm run sample
+      - name: Report
+        if: inputs.mode == 'collect'
+        run: npm run report
+      - name: Job summary
+        if: always()
+        run: |
+          for f in reports/discover.md reports/summary.md; do
+            [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            data/
+            reports/
+            annotation/
+          if-no-files-found: ignore
