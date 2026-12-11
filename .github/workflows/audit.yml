@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: discover = screen candidate repositories; collect = sample, classify, build annotation sheet and report
+        description: discover = screen candidate repositories; collect = sample, classify, build annotation sheet and report; replay = run evidence mode over merged history
         type: choice
-        options: [discover, collect]
+        options: [discover, collect, replay]
         default: discover
       repos:
         description: Optional comma-separated owner/name list (overrides audit.config.json)
@@ -15,6 +15,10 @@ on:
         description: Merged PRs to scan per repository in discover mode
         required: false
         default: '100'
+      replay_max:
+        description: Merged changes per repository in replay mode
+        required: false
+        default: '300'
 permissions:
   contents: read
 concurrency:
@@ -30,6 +34,7 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.AUDIT_TOKEN || github.token }}
       REPOS: ${{ inputs.repos }}
       DISCOVER_SCAN: ${{ inputs.discover_scan }}
+      REPLAY_MAX: ${{ inputs.replay_max }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,10 +60,13 @@ jobs:
       - name: Report
         if: inputs.mode == 'collect'
         run: npm run report
+      - name: Replay
+        if: inputs.mode == 'replay'
+        run: npm run replay
       - name: Job summary
         if: always()
         run: |
-          for f in reports/discover.md reports/summary.md; do
+          for f in reports/discover.md reports/summary.md reports/replay.md; do
             if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
           done
       - uses: actions/upload-artifact@v4

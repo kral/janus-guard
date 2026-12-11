@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "guard": "node --experimental-strip-types src/cli.ts check",
     "build": "tsc -p tsconfig.build.json",
-    "prepare": "tsc -p tsconfig.build.json"
+    "prepare": "tsc -p tsconfig.build.json",
+    "replay": "node --experimental-strip-types src/replay.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
