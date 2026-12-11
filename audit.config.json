@@ -4,14 +4,19 @@
     "until": "2026-11-30"
   },
   "controlBefore": "2022-01-01",
-  "maxScanPerRepo": 400,
+  "maxScanPerRepo": 500,
   "sample": {
     "agent": 40,
     "human": 40,
     "humanPre2022": 20
   },
   "seed": 20261211,
-  "repos": [],
+  "repos": [
+    "lobehub/lobe-chat",
+    "TanStack/router",
+    "excalidraw/excalidraw",
+    "TanStack/query"
+  ],
   "candidates": [
     "excalidraw/excalidraw",
     "TanStack/query",

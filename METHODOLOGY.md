@@ -118,3 +118,13 @@ configuration), AST-level pairing of assertions.
 - v0.1 (2026-12-11): initial pre-registration.
 - v0.1.1 (2026-12-11, after discover, before collect): automation accounts found by discover
   (CommaBot, excalibot, ai-sdk-factory[bot]) added to the excluded bots; workflow summary step fixed.
+- v0.1.2 (2026-12-11, before collect): repositories fixed to lobehub/lobe-chat, TanStack/router,
+  excalidraw/excalidraw and TanStack/query based on the discover run; scan depth raised from 400 to
+  500 so that excalidraw (about 9 % agent PRs) can fill the agent sample.
+
+## Known limitation found in discover
+
+Agent detection relies on declared evidence. Claude Code adds a commit trailer and PR footer by
+default, Copilot and Cursor mostly do not, so the detected agent group is dominated by Claude and
+undeclared agent PRs fall into the human group. This biases the agent/human difference towards
+zero and limits conclusions to declared agent use.
