@@ -1,15 +1,15 @@
 name: janus-guard
-description: Explain or fix weakened safety nets (removed or weakened tests, skipped tests, suppressions without a reason) in a pull request.
+description: "Explain or fix weakened safety nets (removed or weakened tests, skipped tests, suppressions without a reason) in a pull request."
 branding:
   icon: shield
   color: gray-dark
 inputs:
   base:
-    description: Base ref to compare against (default: the pull request base branch, else origin/main)
+    description: "Base ref to compare against (default: the pull request base branch, else origin/main)"
     required: false
     default: ''
   warn-only:
-    description: Report findings without failing the check
+    description: "Report findings without failing the check"
     required: false
     default: 'false'
 runs:
