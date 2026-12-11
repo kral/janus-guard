@@ -75,7 +75,10 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
     const known = await stored(repo, sha);
     if (known !== undefined) {
       reused++;
-      if (known) rows.push(known);
+      if (known) {
+        rows.push(known);
+        await savePatch(gh, dir, known);
+      }
       continue;
     }
     try {
@@ -135,9 +138,29 @@ async function replayRepo(gh: GitHub, repo: string, since: string, max: number, 
     };
     await store(repo, sha, row);
     rows.push(row);
+    await savePatch(gh, dir, row);
   }
   await rm(dir, { recursive: true, force: true });
   return rows;
+}
+
+/** Full diffs of changes with test findings, for the private test polygon (kept in the artifact only). */
+async function savePatch(gh: GitHub, dir: string, row: ReplayRow): Promise<void> {
+  if (!row.findings.some((f) => f.rule.startsWith('test') || f.rule === 'assert-weakened') && row.errors === 0) return;
+  const out = join('data', 'patches', row.repo.replace('/', '__'));
+  await mkdir(out, { recursive: true });
+  const patch = git(dir, ['diff', '-M', '-U3', '--no-color', '--no-ext-diff', `${row.sha}^`, row.sha]);
+  const message = git(dir, ['log', '-1', '--format=%B', row.sha]);
+  let body = '';
+  if (row.pr && process.env.GITHUB_TOKEN) {
+    try {
+      body = (await gh.get<GhPull>(`/repos/${row.repo}/pulls/${row.pr}`)).body ?? '';
+    } catch {
+      body = '';
+    }
+  }
+  await writeFile(join(out, `${row.sha}.patch`), patch);
+  await writeFile(join(out, `${row.sha}.json`), JSON.stringify({ repo: row.repo, sha: row.sha, pr: row.pr, url: row.url, group: row.group, agent: row.agent, declarations: [message, body].filter(Boolean) }));
 }
 
 function rate(rows: ReplayRow[]): string {

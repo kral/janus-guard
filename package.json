@@ -35,5 +35,9 @@
     "README.md",
     "METHODOLOGY.md",
     "LICENSE"
-  ]
+  ],
+  "exports": {
+    ".": "./dist/index.js",
+    "./package.json": "./package.json"
+  }
 }
