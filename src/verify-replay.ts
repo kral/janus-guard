@@ -16,6 +16,7 @@ const pkg = process.env.PACKAGE || 'auto';
 const testCmd = process.env.TEST_CMD || 'npx vitest run {file}';
 const max = Number(process.env.MAX_COMMITS || 60);
 const timeoutS = Number(process.env.TIMEOUT_S || 180);
+const coverage = process.env.COVERAGE === '1';
 const own = repo.startsWith('kral/');
 if (!repo || !dir) throw new Error('REPO and REPO_DIR are required');
 
@@ -40,6 +41,7 @@ for (const sha of commits) {
     continue; // shallow boundary
   }
   if (!names.some((n) => isTestFile(n) || isSourceFile(n))) continue;
+  if (coverage && !names.some((n) => isTestFile(n))) continue; // coverage runs cost a full suite: only commits that touch tests
   if (names.some((n) => LOCK.test(n))) {
     skippedLock++;
     continue;
@@ -48,7 +50,7 @@ for (const sha of commits) {
   const t0 = Date.now();
   let checks: Check[];
   try {
-    checks = verify({ cwd: dir, base: `${sha}^`, head: sha, pkg, testCmd, timeoutS, declarations: [message] });
+    checks = verify({ cwd: dir, base: `${sha}^`, head: sha, pkg, testCmd, timeoutS, declarations: [message], coverage });
   } catch (e) {
     console.warn(`${sha.slice(0, 7)}: ${(e as Error).message.split('\n')[0]}`);
     continue;
@@ -82,6 +84,8 @@ const lines = [
   `| new tests on old code | red (pin the change) | ${count((c) => c.kind === 'new-tests-on-old-code' && c.verdict === 'ok')} |`,
   `| new tests on old code | green (would not notice a revert) | ${count((c) => c.kind === 'new-tests-on-old-code' && c.verdict === 'warning' && c.file !== '(none)')} |`,
   `| code changed without any test change | – | ${count((c) => c.file === '(none)')} |`,
+  `| coverage | code only the old test exercised is no longer exercised | ${count((c) => c.kind === 'coverage-lost' && c.verdict === 'error')} |`,
+  `| coverage | everything still exercised | ${count((c) => c.kind === 'coverage-lost' && c.verdict === 'ok')} |`,
   '',
   `Old tests failing on new code: ${pct(old.filter((c) => c.outcome === 'fail').length, old.length)} of runnable old-test checks.`,
   `New tests red on old code: ${pct(neu.filter((c) => c.verdict === 'ok').length, neu.length)} of runnable new-test checks.`,
@@ -95,6 +99,10 @@ if (own) {
   lines.push('', '## Old tests failing on new code', '');
   for (const c of all.filter((c) => c.kind === 'old-tests-on-new-code' && c.outcome === 'fail' && !c.message.startsWith('skipped'))) {
     lines.push(`- [${c.r.sha.slice(0, 7)}](https://github.com/${repo}/commit/${c.r.sha}) ${c.r.subject} – \`${c.file}\` (${c.verdict})`);
+  }
+  lines.push('', '## Coverage lost', '');
+  for (const c of all.filter((c) => c.kind === 'coverage-lost' && c.verdict === 'error')) {
+    lines.push(`- [${c.r.sha.slice(0, 7)}](https://github.com/${repo}/commit/${c.r.sha}) ${c.r.subject} – \`${c.file}\`: ${c.message.replace(/^code exercised by the old test is no longer exercised by any test: /, '')}`);
   }
 }
 await writeFile(`reports/verify-${slug}.md`, lines.join('\n') + '\n');

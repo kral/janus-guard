@@ -10,7 +10,8 @@
 //   janus-guard verify --base <ref> [--head <ref>] [--package <dir>] [--test-cmd "<cmd with {file}>"]
 //                      [--timeout <s>] [--format text|json] [--strict]
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { trailer, TRAILERS } from './evidence.ts';
@@ -19,7 +20,7 @@ import { isSourceFile, isTestFile } from './signals.ts';
 
 export type Outcome = 'pass' | 'fail' | 'cannot-load' | 'timeout';
 export interface Check {
-  kind: 'old-tests-on-new-code' | 'new-tests-on-old-code';
+  kind: 'old-tests-on-new-code' | 'new-tests-on-old-code' | 'coverage-lost';
   file: string;
   outcome: Outcome;
   verdict: 'ok' | 'warning' | 'error';
@@ -57,13 +58,13 @@ function packageOf(root: string, file: string, pkg: string): string {
   return '.';
 }
 
-function run(cmd: string, file: string, cwd: string, timeoutS: number): { outcome: Outcome; output: string } {
+function run(cmd: string, file: string, cwd: string, timeoutS: number, extraEnv: Record<string, string> = {}): { outcome: Outcome; output: string } {
   const r = spawnSync('sh', ['-c', cmd.replaceAll('{file}', JSON.stringify(file))], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutS * 1000,
     // NODE_TEST_CONTEXT would make a nested `node --test` report to our own test runner instead of exiting non-zero
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT')), CI: 'true', FORCE_COLOR: '0' },
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT')), CI: 'true', FORCE_COLOR: '0', ...extraEnv },
     maxBuffer: 64 * 1024 * 1024,
   });
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
@@ -82,6 +83,8 @@ export interface VerifyOptions {
   testCmd: string;
   timeoutS: number;
   declarations?: string[];
+  /** Also measure which product code only the old test exercised (V8 coverage; plain JS runners). */
+  coverage?: boolean;
 }
 
 export function verify(o: VerifyOptions): Check[] {
@@ -147,6 +150,12 @@ export function verify(o: VerifyOptions): Check[] {
     }
   }
 
+  // C. coverage lost: code the old test exercised that no test exercises after the change
+  if (o.coverage) {
+    const removedOrChanged = tests.filter((f) => f.status !== 'added' && !unusable.has(f.filename));
+    if (removedOrChanged.length) checks.push(...coverageLost(root, baseSha, o, removedOrChanged.map((f) => f.previous_filename ?? f.filename), pkgOf));
+  }
+
   // B. new tests on old code
   const newTests = tests.filter((f) => f.status !== 'removed' && !unusable.has(f.filename));
   if (sourceChanged && newTests.length) {
@@ -189,6 +198,7 @@ export function runVerify(argv: string[], cwd = process.cwd()): { code: number; 
     pkg: arg(argv, '--package', '.'),
     testCmd: arg(argv, '--test-cmd', 'npx vitest run {file}'),
     timeoutS: Number(arg(argv, '--timeout', '180')),
+    coverage: argv.includes('--coverage'),
   };
   const body = pullRequestBody();
   if (body) opts.declarations = [...commitMessages({ cwd, base: opts.base, head: opts.head }), body];
@@ -199,4 +209,145 @@ export function runVerify(argv: string[], cwd = process.cwd()): { code: number; 
   const errors = checks.filter((c) => c.verdict === 'error').length;
   lines.push(errors ? `janus-guard verify: ${errors} old test(s) fail on the new code without a stated reason.` : 'janus-guard verify: no unexplained loss of tested behaviour.');
   return { code: errors && argv.includes('--strict') ? 1 : 0, output: lines.join('\n') };
+}
+
+// ---- V8 coverage (function and line level)
+
+interface Cov {
+  lines: Set<number>;
+  fns: Set<string>;
+  /** 1 where a byte of the source ran: catches branches inside one line (a ternary, a short-circuit) */
+  hit: Uint8Array;
+  source: string;
+}
+
+interface V8Function {
+  functionName: string;
+  ranges: { startOffset: number; endOffset: number; count: number }[];
+}
+interface V8Script {
+  url: string;
+  functions: V8Function[];
+}
+
+/** Covered lines and executed function names per product file (path relative to the worktree). */
+function readCoverage(dir: string, worktreeRoot: string): Map<string, Cov> {
+  const out = new Map<string, Cov>();
+  if (!existsSync(dir)) return out;
+  for (const f of readdirSync(dir)) {
+    const data = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { result: V8Script[] };
+    for (const script of data.result) {
+      if (!script.url.startsWith('file://')) continue;
+      const abs = fileURLToPath(script.url);
+      const rel = relative(worktreeRoot, abs);
+      if (rel.startsWith('..') || rel.includes('node_modules') || isTestFile(rel)) continue;
+      let source: string;
+      try {
+        source = readFileSync(abs, 'utf8');
+      } catch {
+        continue;
+      }
+      const counts = new Int32Array(source.length).fill(-1);
+      for (const fn of script.functions) for (const r of fn.ranges) counts.fill(r.count, r.startOffset, Math.min(r.endOffset, source.length));
+      const entry = out.get(rel) ?? { lines: new Set<number>(), fns: new Set<string>(), hit: new Uint8Array(source.length), source };
+      for (let i = 0; i < source.length; i++) if (counts[i] > 0) entry.hit[i] = 1;
+      for (const fn of script.functions) if (fn.functionName && fn.ranges[0]?.count > 0) entry.fns.add(fn.functionName);
+      let line = 1;
+      let code = false;
+      let hit = false;
+      for (let i = 0; i <= source.length; i++) {
+        const ch = source[i];
+        if (i === source.length || ch === '\n') {
+          if (code && hit) entry.lines.add(line);
+          line++;
+          code = false;
+          hit = false;
+          continue;
+        }
+        if (!/\s/.test(ch)) {
+          code = true;
+          if (counts[i] > 0) hit = true;
+        }
+      }
+      out.set(rel, entry);
+    }
+  }
+  return out;
+}
+
+function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles: string[], pkgOf: (p: string) => string): Check[] {
+  const checks: Check[] = [];
+  const base = worktree(root, baseSha);
+  const head = worktree(root, o.head);
+  try {
+    // what each old test file exercised on the old code
+    const before = new Map<string, Map<string, Cov>>();
+    for (const file of oldFiles) {
+      const pkg = pkgOf(file);
+      linkModules(root, base, pkg);
+      const dir = mkdtempSync(join(tmpdir(), 'janus-cov-'));
+      run(o.testCmd, relative(pkg, file), join(base, pkg), o.timeoutS, { NODE_V8_COVERAGE: dir });
+      before.set(file, readCoverage(dir, base));
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // what the whole suite exercises on the new code
+    const all = git(head, ['ls-files']).split('\n').filter((p) => isTestFile(p) && (o.pkg === 'auto' || o.pkg === '.' || p.startsWith(`${o.pkg}/`)));
+    const after = new Map<string, Cov>();
+    for (const file of all) {
+      const pkg = pkgOf(file);
+      linkModules(root, head, pkg);
+      const dir = mkdtempSync(join(tmpdir(), 'janus-cov-'));
+      run(o.testCmd, relative(pkg, file), join(head, pkg), o.timeoutS, { NODE_V8_COVERAGE: dir });
+      for (const [rel, c] of readCoverage(dir, head)) {
+        const e = after.get(rel) ?? { lines: new Set<number>(), fns: new Set<string>(), hit: new Uint8Array(c.source.length), source: c.source };
+        c.lines.forEach((l) => e.lines.add(l));
+        c.fns.forEach((f) => e.fns.add(f));
+        for (let i = 0; i < c.hit.length && i < e.hit.length; i++) if (c.hit[i]) e.hit[i] = 1;
+        after.set(rel, e);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+    for (const [file, cov] of before) {
+      const lost: string[] = [];
+      for (const [rel, c] of cov) {
+        if (!existsSync(join(head, rel))) continue; // product file deleted: nothing left to test
+        const same = readFileSync(join(base, rel), 'utf8') === readFileSync(join(head, rel), 'utf8');
+        const now = after.get(rel);
+        if (same) {
+          // byte-level: code (not whitespace) that ran before and runs in no test now
+          const lines = new Set<number>();
+          let line = 1;
+          for (let i = 0; i < c.source.length; i++) {
+            if (c.source[i] === '\n') line++;
+            else if (c.hit[i] && !now?.hit[i] && /\S/.test(c.source[i])) lines.add(line);
+          }
+          if (lines.size) lost.push(`${rel} lines ${compact([...lines])}: ${[...lines].slice(0, 2).map((l) => c.source.split('\n')[l - 1].trim().slice(0, 60)).join(' | ')}`);
+        } else {
+          const fns = [...c.fns].filter((f) => !now?.fns.has(f));
+          if (fns.length) lost.push(`${rel} functions ${fns.join(', ')}`);
+        }
+      }
+      checks.push(
+        lost.length
+          ? { kind: 'coverage-lost', file, outcome: 'fail', verdict: 'error', message: `code exercised by the old test is no longer exercised by any test: ${lost.join('; ')}` }
+          : { kind: 'coverage-lost', file, outcome: 'pass', verdict: 'ok', message: 'everything the old test exercised is still exercised by the test suite' },
+      );
+    }
+  } finally {
+    git(root, ['worktree', 'remove', '--force', base]);
+    git(root, ['worktree', 'remove', '--force', head]);
+  }
+  return checks;
+}
+
+function compact(lines: number[]): string {
+  const s = [...lines].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < s.length; i++) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    parts.push(i === j ? `${s[i]}` : `${s[i]}–${s[j]}`);
+    i = j;
+  }
+  return parts.join(', ');
 }

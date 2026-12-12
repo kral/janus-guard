@@ -82,3 +82,29 @@ test('code change without any test change asks for a test first', () => {
     rmSync(r.dir, { recursive: true, force: true });
   }
 });
+
+test('coverage: a removed test whose code no other test runs is lost coverage, a duplicate is not', () => {
+  const r = repo();
+  try {
+    r.write('src/money.mjs', "export const fmt = (c) => `${c < 0 ? '-' : ''}${Math.abs(c)}`;\nexport const code = (s) => /^[A-Z]{4}$/.test(s);\n");
+    r.write('src/money.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { fmt, code } from './money.mjs';\ntest('neg', () => assert.equal(fmt(-1), '-1'));\ntest('code', () => assert.equal(code('ABCD'), true));\ntest('pos', () => assert.equal(fmt(2), '2'));\n");
+    r.write('src/other.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { fmt } from './money.mjs';\ntest('pos again', () => assert.equal(fmt(2), '2'));\n");
+    r.commit('money');
+    const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim();
+    // remove the duplicate positive case only
+    r.write('src/money.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { fmt, code } from './money.mjs';\ntest('neg', () => assert.equal(fmt(-1), '-1'));\ntest('code', () => assert.equal(code('ABCD'), true));\n");
+    r.commit('drop duplicate');
+    let checks = verify({ cwd: r.dir, base, head: 'HEAD', pkg: '.', testCmd: CMD, timeoutS: 60, coverage: true });
+    assert.equal(checks.find((c) => c.kind === 'coverage-lost')!.verdict, 'ok');
+    // remove the negative case and the code case: the ternary branch and code() are no longer run
+    const mid = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim();
+    r.write('src/money.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { fmt } from './money.mjs';\ntest('pos', () => assert.equal(fmt(3), '3'));\n");
+    r.commit('simplify');
+    checks = verify({ cwd: r.dir, base: mid, head: 'HEAD', pkg: '.', testCmd: CMD, timeoutS: 60, coverage: true });
+    const lost = checks.find((c) => c.kind === 'coverage-lost')!;
+    assert.equal(lost.verdict, 'error');
+    assert.match(lost.message, /src\/money\.mjs lines 1–2/);
+  } finally {
+    rmSync(r.dir, { recursive: true, force: true });
+  }
+});

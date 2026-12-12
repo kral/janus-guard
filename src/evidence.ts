@@ -12,6 +12,7 @@ import {
   type PrFile,
 } from './signals.ts';
 import { reasonIsSpecific, strengthLoss, weakeningSignals } from './weakening.ts';
+import { coverageVerdict, type CoverageLookup } from './coverage-static.ts';
 
 export type Severity = 'error' | 'warning' | 'ok';
 
@@ -30,6 +31,8 @@ export interface EvidenceInput {
   declarations: string[];
   /** Severity of the lint rules (suppressions and `any` without a reason). Default: warning. */
   lint?: 'error' | 'warning' | 'off';
+  /** Searches the new tree for other tests asserting the removed expectations (see coverage-static.ts). */
+  coverage?: CoverageLookup;
 }
 
 export const TRAILERS = {
@@ -237,7 +240,18 @@ function explainedInCode(f: PrFile): string | null {
   return null;
 }
 
-export function evaluate({ files, declarations, lint: lintMode = 'warning' }: EvidenceInput): Finding[] {
+export function evaluate({ files, declarations, lint: lintMode = 'warning', coverage }: EvidenceInput): Finding[] {
+  /** Last check before an error: is what the removed lines asserted still asserted by another test? */
+  const elsewhere = (f: PrFile, rule: Finding['rule'], what: string, fix: string, message: string): Finding => {
+    if (coverage) {
+      const v = coverageVerdict(coverage(splitPatch(f.patch).removed, f.filename));
+      if (v.covered === 'yes') return { severity: 'ok', rule, path: f.filename, message: `${what}: the same assertions are still made in ${v.where!.file}:${v.where!.line}` };
+      if (v.covered === 'partly')
+        return { severity: 'warning', rule, path: f.filename, message: `${what}: the same function is still asserted in ${v.where!.file}:${v.where!.line}, but not every removed expectation; check it`, fix };
+      if (v.covered === 'no') return { severity: 'error', rule, path: f.filename, message: `${message}; no other test asserts the removed expectations`, fix };
+    }
+    return { severity: 'error', rule, path: f.filename, message, fix };
+  };
   const findings: Finding[] = [];
   const symbols = removedSymbols(files);
   const moduleGone = deletedModules(files);
@@ -265,20 +279,23 @@ export function evaluate({ files, declarations, lint: lintMode = 'warning' }: Ev
             : d.downgrades > 0
               ? `${d.downgrades} assertion(s) replaced by weaker matchers`
               : `${d.expectsRemoved - d.expectsAdded} assertion(s) removed`;
+        const covered = coverage ? coverageVerdict(coverage(splitPatch(f.patch).removed, f.filename)) : null;
         const auto =
           autoJustification(f, files, symbols, moduleGone) ??
-          describedInDeclarations(f, declarations, testTitlesOf(f)) ??
-          explainedInCode(f);
+          // a story in the description or a comment counts only when the tree does not contradict it
+          (covered?.covered === 'no' ? null : (describedInDeclarations(f, declarations, testTitlesOf(f)) ?? explainedInCode(f)));
         if (auto) findings.push({ severity: 'ok', rule, path, message: `${what}: ${auto}` });
         else if (removedReason) findings.push({ severity: 'ok', rule, path, message: `${what}: reason given ("${removedReason}")` });
         else {
-          findings.push({
-            severity: 'error',
-            rule,
-            path,
-            message: `${what}, but the tested code still exists and no reason was given${vague(removedRaw)}`,
-            fix: `Restore the test, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
-          });
+          findings.push(
+            elsewhere(
+              f,
+              rule,
+              what,
+              `Restore the test, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
+              `${what}, but the tested code still exists and no reason was given${vague(removedRaw)}`,
+            ),
+          );
         }
       }
       const reported = lostCases || weakened;
@@ -306,13 +323,15 @@ export function evaluate({ files, declarations, lint: lintMode = 'warning' }: Ev
         if (auto) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: ${auto}` });
         else if (removedReason) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: reason given ("${removedReason}")` });
         else {
-          findings.push({
-            severity: 'error',
-            rule: 'assert-weakened',
-            path,
-            message: `${sig.message}${vague(removedRaw)}`,
-            fix: `Keep the original assertion, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
-          });
+          findings.push(
+            elsewhere(
+              f,
+              'assert-weakened',
+              sig.message,
+              `Keep the original assertion, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
+              `${sig.message}${vague(removedRaw)}`,
+            ),
+          );
         }
       }
       const silentSkips = unexplainedSkips(f);

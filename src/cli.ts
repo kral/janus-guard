@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { evaluate, summarise, TRAILERS, type Finding } from './evidence.ts';
 import { changedFiles, commitMessages, pullRequestBody } from './gitdiff.ts';
 import { runVerify } from './verify.ts';
+import { gitCoverageLookup } from './coverage-static.ts';
 
 interface Options {
   base: string;
@@ -111,7 +112,7 @@ export function run(argv: string[], cwd = process.cwd()): { code: number; output
   const declarations = [...commitMessages(scope)];
   const body = opts.prBody ?? pullRequestBody();
   if (body) declarations.push(body);
-  const findings = evaluate({ files: changedFiles(scope), declarations, lint: opts.lint });
+  const findings = evaluate({ files: changedFiles(scope), declarations, lint: opts.lint, coverage: gitCoverageLookup(opts.cwd, opts.head ?? '') });
   const { errors } = summarise(findings);
   return { code: errors > 0 && !opts.warnOnly ? 1 : 0, output: render(findings, opts.format) };
 }

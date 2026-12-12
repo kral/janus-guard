@@ -75,6 +75,17 @@ tests across versions instead:
 npx janus-guard verify --base origin/main --package packages/app --test-cmd "npx vitest run {file}"
 ```
 
+- **coverage lost** (`--coverage`) – the previous test files run on the old code with V8 coverage, the whole
+  suite runs on the new code. Code that only the removed or changed tests executed – down to a branch inside a
+  line, such as one side of a ternary – is reported with file and lines. This answers "is it tested elsewhere?"
+  by measurement. Works with test runners that run plain JavaScript in Node (node:test, Jest without transforms);
+  transformed sources (Vitest, ts-jest) need the runner's own coverage, which is not wired in yet.
+
+`janus-guard check` asks the same question statically: when a test or assertion is removed, it searches the
+test files of the new tree (`git grep`) for the same call with the same expected value. Found: the removal is
+fine. The same function asserted at least as strongly with another value: a warning. Nothing: an error, and a
+story in the description ("redundant", "covered elsewhere") no longer overrides it.
+
 It uses git worktrees and the dependencies installed in the current checkout, so run it where the project is
 installed (CI after `npm ci`, or locally). It reports by default; `--strict` fails on an old test that breaks
 without a stated reason.
