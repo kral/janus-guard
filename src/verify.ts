@@ -323,7 +323,9 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
           }
           if (lines.size) lost.push(`${rel} lines ${compact([...lines])}: ${[...lines].slice(0, 2).map((l) => c.source.split('\n')[l - 1].trim().slice(0, 60)).join(' | ')}`);
         } else {
-          const fns = [...c.fns].filter((f) => !now?.fns.has(f));
+          // a function that no longer exists in the new file was removed or renamed, not left untested
+          const headSource = readFileSync(join(head, rel), 'utf8');
+          const fns = [...c.fns].filter((f) => !now?.fns.has(f) && new RegExp(`\\b${f.replace(/[$]/g, '\\$')}\\b`).test(headSource));
           if (fns.length) lost.push(`${rel} functions ${fns.join(', ')}`);
         }
       }
