@@ -5,7 +5,7 @@ import type { PrFile } from '../src/signals.ts';
 
 const file = (filename: string, patch: string, status = 'modified'): PrFile => ({ filename, status, additions: 0, deletions: 0, patch });
 const errors = (files: PrFile[], declarations: string[] = []) =>
-  evaluate({ files, declarations }).filter((f) => f.severity === 'error');
+  evaluate({ files, declarations, lint: 'error' }).filter((f) => f.severity === 'error');
 
 const removedTest = file(
   'src/color.test.ts',
@@ -95,9 +95,28 @@ test('directives inside string literals are ignored', () => {
   assert.equal(errors([file('src/fixture.ts', "@@\n+const patch = '+// eslint-disable\\n+// @ts-ignore';")]).length, 0);
 });
 
-test('tests re-added behind a wrapper are not removals, the skip still needs a reason', () => {
+test('tests re-added behind a wrapper are not removals; a platform-conditional skip is explained', () => {
   const f = file('test/security.test.mjs', "@@\n+const itPosix = it.skipIf(process.platform === 'win32');\n-  it('rejects paths outside', async () => {\n+  itPosix('rejects paths outside', async () => {");
-  assert.deepEqual(errors([f]).map((e) => e.rule), ['test-disabled']);
+  assert.deepEqual(errors([f]).map((e) => e.rule), []);
+});
+
+test('an unconditional skip needs a reason; a comment or a description mention gives one', () => {
+  const skip = file('src/a.test.ts', "@@\n-it('x', () => {\n+it.skip('x', () => {");
+  assert.deepEqual(errors([skip]).map((e) => e.rule), ['test-disabled']);
+  const commented = file('src/a.test.ts', "@@\n+  // needs a real browser for pointer events, covered by e2e\n-it('x', () => {\n+it.skip('x', () => {");
+  assert.deepEqual(errors([commented]), []);
+});
+
+test('removal named in the description is explained', () => {
+  const f = file('src/frame.test.ts', "@@\n-it('resizes the frame when dragging', () => {\n-  expect(h).toBe(10);\n-});");
+  assert.equal(errors([f]).length, 1);
+  assert.equal(errors([f], ['Remove duplicate tests in frame.test.ts; the drag tests cover resizing']).length, 0);
+});
+
+test('lint findings are warnings by default', () => {
+  const f = file('src/a.ts', '@@\n+const x = y as any;');
+  assert.equal(evaluate({ files: [f], declarations: [] })[0].severity, 'warning');
+  assert.equal(evaluate({ files: [f], declarations: [], lint: 'off' }).length, 0);
 });
 
 test('fixture projects are ignored', () => {

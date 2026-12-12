@@ -17,6 +17,7 @@ interface Options {
   prBody: string | null;
   format: 'text' | 'json' | 'github';
   warnOnly: boolean;
+  lint: 'error' | 'warning' | 'off';
   cwd: string;
 }
 
@@ -31,13 +32,14 @@ function refExists(ref: string, cwd: string): boolean {
 
 export function parseArgs(argv: string[], cwd = process.cwd()): Options {
   const [command, ...rest] = argv;
-  if (command !== 'check') throw new Error('usage: janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>] [--format text|json|github] [--warn-only]');
+  if (command !== 'check') throw new Error('usage: janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>] [--format text|json|github] [--warn-only] [--lint error|warning|off]');
   const opts: Options = {
     base: '',
     head: process.env.CI ? 'HEAD' : null,
     prBody: null,
     format: process.env.GITHUB_ACTIONS ? 'github' : 'text',
     warnOnly: false,
+    lint: 'warning',
     cwd,
   };
   for (let i = 0; i < rest.length; i++) {
@@ -56,6 +58,11 @@ export function parseArgs(argv: string[], cwd = process.cwd()): Options {
       if (f !== 'text' && f !== 'json' && f !== 'github') throw new Error(`unknown format ${f}`);
       opts.format = f;
     } else if (arg === '--warn-only') opts.warnOnly = true;
+    else if (arg === '--lint') {
+      const l = value();
+      if (l !== 'error' && l !== 'warning' && l !== 'off') throw new Error(`--lint takes error, warning or off`);
+      opts.lint = l;
+    }
     else throw new Error(`unknown argument ${arg}`);
   }
   if (!opts.base) opts.base = refExists('origin/main', cwd) ? 'origin/main' : 'main';
@@ -96,7 +103,7 @@ export function run(argv: string[], cwd = process.cwd()): { code: number; output
   const declarations = [...commitMessages(scope)];
   const body = opts.prBody ?? pullRequestBody();
   if (body) declarations.push(body);
-  const findings = evaluate({ files: changedFiles(scope), declarations });
+  const findings = evaluate({ files: changedFiles(scope), declarations, lint: opts.lint });
   const { errors } = summarise(findings);
   return { code: errors > 0 && !opts.warnOnly ? 1 : 0, output: render(findings, opts.format) };
 }

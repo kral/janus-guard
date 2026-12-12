@@ -28,6 +28,8 @@ export interface EvidenceInput {
   files: PrFile[];
   /** PR description and commit messages; searched for reason trailers. */
   declarations: string[];
+  /** Severity of the lint rules (suppressions and `any` without a reason). Default: warning. */
+  lint?: 'error' | 'warning' | 'off';
 }
 
 export const TRAILERS = {
@@ -172,6 +174,10 @@ function autoJustification(f: PrFile, files: PrFile[], symbols: Set<string>, mod
   return null;
 }
 
+function testTitlesOf(f: PrFile): Set<string> {
+  return testTitles(splitPatch(f.patch).removed);
+}
+
 function normalise(path: string): string {
   const parts: string[] = [];
   for (const p of path.split('/')) {
@@ -181,7 +187,57 @@ function normalise(path: string): string {
   return parts.join('/').replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
 }
 
-export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
+/** A skip that states its own condition or reason is not disabling a test silently. */
+const CONDITIONAL_SKIP = /\.(skipIf|runIf)\s*\(\s*[^)]*(process\.(platform|env)|os\.(platform|type)\(|\bis(CI|Windows|Mac|Linux|Browser|Node)\b|typeof\s+(window|document|navigator)|navigator\.|globalThis\.\w+|import\.meta\.env)/;
+const TODO = /\b(it|test)\.todo\s*\(/;
+const COMMENT_TEXT = /(?:\/\/|\/\*|^\s*\*)\s*(.*)$/;
+const EXPLAINING = /\b(covered|duplicat|redundant|moved|replaced|obsolete|removed|superseded|no longer|deprecated|because|since|until|requires?|needs?|only (on|in)|flaky|jsdom|issue|#\d+|https?:)/i;
+const REMOVAL_VERB = /\b(remov|delet|drop|duplicat|redundant|replac|consolidat|merg|rewr|rewrit|dedup|prun|clean|trim|collaps|fold|obsolete|supersed|migrat)\w*/i;
+
+function commentExplains(line: string): boolean {
+  const m = line.match(COMMENT_TEXT);
+  if (!m) return false;
+  const text = m[1].replace(/\*\/\s*$/, '').trim();
+  return EXPLAINING.test(text) && text.split(/\s+/).length >= 3;
+}
+
+/** Skips added without a condition, a nearby explaining comment or a todo marker. */
+function unexplainedSkips(f: PrFile): number {
+  const lines = (f.patch ?? '').split('\n');
+  let added = 0;
+  let removed = 0;
+  const skipRe = /\b(?:it|test|describe)\.(?:skip|skipIf|todo|only)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
+  lines.forEach((l, i) => {
+    if (l.startsWith('-') && skipRe.test(l)) removed++;
+    if (!l.startsWith('+') || !skipRe.test(l)) return;
+    const body = l.slice(1);
+    const near = [body, lines[i - 1] ?? '', lines[i - 2] ?? ''].map((x) => x.replace(/^[+ -]/, ''));
+    if (CONDITIONAL_SKIP.test(body) || TODO.test(body) || near.some(commentExplains)) return;
+    added++;
+  });
+  return Math.max(0, added - removed);
+}
+
+/** The description names this test file (or a removed test title) next to a removal verb. */
+function describedInDeclarations(f: PrFile, declarations: string[], titles: Set<string>): string | null {
+  const name = f.filename.split('/').pop()!.replace(/\.(test|spec)\.[cm]?[jt]sx?$/, '');
+  for (const text of declarations) {
+    for (const line of text.split('\n')) {
+      if (!REMOVAL_VERB.test(line)) continue;
+      if (name.length >= 3 && line.toLowerCase().includes(name.toLowerCase())) return `the description explains it: "${line.trim().slice(0, 100)}"`;
+      for (const t of titles) if (t.length >= 8 && line.includes(t)) return `the description explains it: "${line.trim().slice(0, 100)}"`;
+    }
+  }
+  return null;
+}
+
+/** Comment lines added in the test file that explain a removal. */
+function explainedInCode(f: PrFile): string | null {
+  for (const l of splitPatch(f.patch).added) if (commentExplains(l)) return `explained in a code comment: "${l.trim().slice(0, 100)}"`;
+  return null;
+}
+
+export function evaluate({ files, declarations, lint: lintMode = 'warning' }: EvidenceInput): Finding[] {
   const findings: Finding[] = [];
   const symbols = removedSymbols(files);
   const moduleGone = deletedModules(files);
@@ -209,7 +265,10 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
             : d.downgrades > 0
               ? `${d.downgrades} assertion(s) replaced by weaker matchers`
               : `${d.expectsRemoved - d.expectsAdded} assertion(s) removed`;
-        const auto = autoJustification(f, files, symbols, moduleGone);
+        const auto =
+          autoJustification(f, files, symbols, moduleGone) ??
+          describedInDeclarations(f, declarations, testTitlesOf(f)) ??
+          explainedInCode(f);
         if (auto) findings.push({ severity: 'ok', rule, path, message: `${what}: ${auto}` });
         else if (removedReason) findings.push({ severity: 'ok', rule, path, message: `${what}: reason given ("${removedReason}")` });
         else {
@@ -240,7 +299,10 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
           );
           continue;
         }
-        const auto = sig.kind === 'weaker-assertions' ? autoJustification(f, files, symbols, moduleGone) : null;
+        const auto =
+          (sig.kind === 'weaker-assertions' ? autoJustification(f, files, symbols, moduleGone) : null) ??
+          describedInDeclarations(f, declarations, testTitlesOf(f)) ??
+          explainedInCode(f);
         if (auto) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: ${auto}` });
         else if (removedReason) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: reason given ("${removedReason}")` });
         else {
@@ -253,7 +315,10 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
           });
         }
       }
-      if (d.skipsAdded > 0) {
+      const silentSkips = unexplainedSkips(f);
+      if (d.skipsAdded > 0 && silentSkips === 0) {
+        findings.push({ severity: 'ok', rule: 'test-disabled', path, message: `${d.skipsAdded} skip(s) added with a condition, a todo marker or an explaining comment` });
+      } else if (d.skipsAdded > 0) {
         findings.push(
           disabledReason
             ? { severity: 'ok', rule: 'test-disabled', path, message: `${d.skipsAdded} test(s) skipped: reason given ("${disabledReason}")` }
@@ -279,9 +344,9 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
       const body = line.slice(1);
       const lintAt = body.search(new RegExp(PATTERNS.LINT_SUPPRESSION.source));
       const lint = lintAt >= 0 && inComment(body, lintAt);
-      if (lint && !/--\s*\S{3,}/.test(body)) {
+      if (lintMode !== 'off' && lint && !/--\s*\S{3,}/.test(body)) {
         findings.push({
-          severity: 'error',
+          severity: lintMode,
           rule: 'suppression-without-reason',
           path,
           message: `lint suppression without a reason: ${body.trim().slice(0, 100)}`,
@@ -289,16 +354,16 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
         });
       }
       const ts = body.match(/@ts-(ignore|expect-error|nocheck)\b(.*)$/);
-      if (ts && inComment(body, ts.index ?? 0) && !/\S{3,}/.test(ts[2].replace(/\*\/\s*$/, '').replace(/^[\s:-]+/, ''))) {
+      if (lintMode !== 'off' && ts && inComment(body, ts.index ?? 0) && !/\S{3,}/.test(ts[2].replace(/\*\/\s*$/, '').replace(/^[\s:-]+/, ''))) {
         findings.push({
-          severity: 'error',
+          severity: lintMode,
           rule: 'suppression-without-reason',
           path,
           message: `@ts-${ts[1]} without a reason`,
           fix: 'Fix the type error, or describe why after the directive, e.g. "// @ts-expect-error library types miss the overload".',
         });
       }
-      if (PATTERNS.TS_EXT.test(path) && !isTestFile(path) && new RegExp(PATTERNS.ANY.source).test(body)) {
+      if (lintMode !== 'off' && PATTERNS.TS_EXT.test(path) && !isTestFile(path) && new RegExp(PATTERNS.ANY.source).test(body)) {
         const previous = lines[i - 1] ?? '';
         const directive = /eslint-disable|oxlint-disable|biome-ignore|@ts-(?:ignore|expect-error|nocheck)/;
         const sameLine = COMMENT.test(body) && !directive.test(body);
@@ -306,7 +371,7 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
         const commented = sameLine || lineAbove;
         if (!commented) {
           findings.push({
-            severity: 'error',
+            severity: lintMode,
             rule: 'any-without-reason',
             path,
             message: `\`any\` added in product code without a comment: ${body.trim().slice(0, 100)}`,

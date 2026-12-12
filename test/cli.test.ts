@@ -48,10 +48,10 @@ test('cli: working tree mode sees uncommitted and untracked changes', () => {
   const dir = repo();
   try {
     writeFileSync(join(dir, 'src/extra.ts'), 'export const f = (x: any) => x;\n');
-    const result = run(['check', '--base', 'main', '--worktree', '--format', 'json'], dir);
+    const result = run(['check', '--base', 'main', '--worktree', '--format', 'json', '--lint', 'error'], dir);
     assert.equal(result.code, 1);
     assert.equal(JSON.parse(result.output).findings[0].rule, 'any-without-reason');
-    assert.equal(run(['check', '--base', 'main', '--worktree', '--warn-only'], dir).code, 0);
+    assert.equal(run(['check', '--base', 'main', '--worktree', '--warn-only', '--lint', 'error'], dir).code, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
