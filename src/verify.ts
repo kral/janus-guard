@@ -31,16 +31,30 @@ const CANNOT_LOAD = /Cannot find module|ERR_MODULE_NOT_FOUND|Failed to (load|res
 
 const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 
-function worktree(root: string, ref: string, pkg: string): string {
+function worktree(root: string, ref: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'janus-verify-'));
   git(root, ['worktree', 'add', '--detach', '--quiet', dir, ref]);
-  // reuse installed dependencies of the current checkout (a prototype shortcut: assumes compatible lockfiles)
-  for (const p of new Set([pkg, '.'])) {
+  return dir;
+}
+
+/** Reuse installed dependencies of the current checkout (a prototype shortcut: assumes compatible lockfiles). */
+function linkModules(root: string, dir: string, pkgDir: string): void {
+  for (const p of new Set([pkgDir, '.'])) {
     const from = join(root, p, 'node_modules');
     const to = join(dir, p, 'node_modules');
-    if (existsSync(from) && !existsSync(to)) symlinkSync(from, to, 'dir');
+    if (existsSync(from) && !existsSync(to) && existsSync(join(dir, p))) symlinkSync(from, to, 'dir');
   }
-  return dir;
+}
+
+/** Directory of the package that owns a file: the given one, or with "auto" the nearest folder with a package.json. */
+function packageOf(root: string, file: string, pkg: string): string {
+  if (pkg !== 'auto') return pkg;
+  let d = dirname(file);
+  while (d !== '.' && d !== '/' && d !== '') {
+    if (existsSync(join(root, d, 'package.json'))) return d;
+    d = dirname(d);
+  }
+  return '.';
 }
 
 function run(cmd: string, file: string, cwd: string, timeoutS: number): { outcome: Outcome; output: string } {
@@ -74,26 +88,48 @@ export function verify(o: VerifyOptions): Check[] {
   const root = git(o.cwd, ['rev-parse', '--show-toplevel']).trim();
   const baseSha = mergeBase({ cwd: root, base: o.base, head: o.head });
   const files = changedFiles({ cwd: root, base: o.base, head: o.head });
-  const inPkg = (p: string) => o.pkg === '.' || p.startsWith(`${o.pkg.replace(/\/$/, '')}/`);
+  const inPkg = (p: string) => o.pkg === '.' || o.pkg === 'auto' || p.startsWith(`${o.pkg.replace(/\/$/, '')}/`);
   const tests = files.filter((f) => isTestFile(f.filename) && inPkg(f.filename));
   const sourceChanged = files.some((f) => isSourceFile(f.filename) && !isTestFile(f.filename) && inPkg(f.filename));
   const declarations = o.declarations ?? [...commitMessages({ cwd: root, base: o.base, head: o.head })];
   const reason = trailer(declarations, TRAILERS.testRemoved);
   const checks: Check[] = [];
-  const pkgRel = (p: string) => relative(o.pkg, p);
+  const pkgOf = (p: string) => packageOf(root, p, o.pkg);
+  const unusable = new Set<string>();
+
+  // sanity: the merged version of each test must pass at head, otherwise this environment cannot judge it
+  const sanity = tests.filter((f) => f.status !== 'removed');
+  if (sanity.length) {
+    const dir = worktree(root, o.head);
+    try {
+      for (const f of sanity) {
+        const pkg = pkgOf(f.filename);
+        linkModules(root, dir, pkg);
+        const r = run(o.testCmd, relative(pkg, f.filename), join(dir, pkg), o.timeoutS);
+        if (r.outcome !== 'pass') {
+          unusable.add(f.filename);
+          checks.push({ kind: 'old-tests-on-new-code', file: f.filename, outcome: r.outcome, verdict: 'warning', message: 'skipped: the merged test does not pass in this environment', output: tail(r.output) });
+        }
+      }
+    } finally {
+      git(root, ['worktree', 'remove', '--force', dir]);
+    }
+  }
 
   // A. old tests on new code
-  const oldTests = tests.filter((f) => f.status === 'modified' || f.status === 'removed' || f.status === 'renamed');
+  const oldTests = tests.filter((f) => (f.status === 'modified' || f.status === 'removed' || f.status === 'renamed') && !unusable.has(f.filename));
   if (oldTests.length) {
-    const dir = worktree(root, o.head, o.pkg);
+    const dir = worktree(root, o.head);
     try {
       for (const f of oldTests) {
+        const pkg = pkgOf(f.filename);
+        linkModules(root, dir, pkg);
         const oldPath = f.previous_filename ?? f.filename;
         const content = git(root, ['show', `${baseSha}:${oldPath}`]);
         const target = join(dir, f.filename);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, content);
-        const r = run(o.testCmd, pkgRel(f.filename), join(dir, o.pkg), o.timeoutS);
+        const r = run(o.testCmd, relative(pkg, f.filename), join(dir, pkg), o.timeoutS);
         const base = { kind: 'old-tests-on-new-code' as const, file: f.filename, outcome: r.outcome };
         if (r.outcome === 'pass') checks.push({ ...base, verdict: 'ok', message: 'the previous version of this test file still passes on the new code: nothing it checked was lost' });
         else if (r.outcome === 'cannot-load') checks.push({ ...base, verdict: 'ok', message: 'the previous test cannot load against the new code: the code it tested is gone' });
@@ -112,16 +148,18 @@ export function verify(o: VerifyOptions): Check[] {
   }
 
   // B. new tests on old code
-  const newTests = tests.filter((f) => f.status !== 'removed');
+  const newTests = tests.filter((f) => f.status !== 'removed' && !unusable.has(f.filename));
   if (sourceChanged && newTests.length) {
-    const dir = worktree(root, baseSha, o.pkg);
+    const dir = worktree(root, baseSha);
     try {
       for (const f of newTests) {
+        const pkg = pkgOf(f.filename);
+        linkModules(root, dir, pkg);
         const content = git(root, ['show', `${o.head}:${f.filename}`]);
         const target = join(dir, f.filename);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, content);
-        const r = run(o.testCmd, pkgRel(f.filename), join(dir, o.pkg), o.timeoutS);
+        const r = run(o.testCmd, relative(pkg, f.filename), join(dir, pkg), o.timeoutS);
         const base = { kind: 'new-tests-on-old-code' as const, file: f.filename, outcome: r.outcome };
         if (r.outcome === 'fail' || r.outcome === 'cannot-load') checks.push({ ...base, verdict: 'ok', message: 'red on the old code, green on the new: the tests pin the change' });
         else if (r.outcome === 'timeout') checks.push({ ...base, verdict: 'warning', message: `did not finish on the old code within ${o.timeoutS} s` });
@@ -130,7 +168,7 @@ export function verify(o: VerifyOptions): Check[] {
     } finally {
       git(root, ['worktree', 'remove', '--force', dir]);
     }
-  } else if (sourceChanged) {
+  } else if (sourceChanged && !tests.length) {
     checks.push({ kind: 'new-tests-on-old-code', file: '(none)', outcome: 'pass', verdict: 'warning', message: 'product code changed but no test file changed: write a failing test first, then the change' });
   }
   return checks;

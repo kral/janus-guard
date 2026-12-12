@@ -1,0 +1,56 @@
+# Runs `janus-guard verify` over the recent merged history of the owner's own repositories: old tests on new
+# code and new tests on old code, per first-parent commit. Read-only, no secrets. Other people's repositories
+# are not run here: that needs an explicit decision about executing their install scripts and tests.
+name: verify-replay
+on:
+  workflow_dispatch:
+    inputs:
+      max_commits:
+        description: Commits to verify
+        required: false
+        default: '80'
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { repo: kral/vitest-guard, package: vitest-guard, test: 'node --test --test-concurrency=1 {file}', install: 'cd vitest-guard && npm ci --ignore-scripts' }
+    name: verify ${{ matrix.target.repo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: Clone and install the target
+        env:
+          REPO: ${{ matrix.target.repo }}
+          INSTALL: ${{ matrix.target.install }}
+        run: |
+          case "$REPO" in kral/*) ;; *) echo "only the owner's repositories" >&2; exit 1;; esac
+          git clone --quiet --depth 400 "https://github.com/$REPO.git" target
+          cd target && sh -c "$INSTALL"
+      - name: Verify history
+        env:
+          REPO: ${{ matrix.target.repo }}
+          REPO_DIR: ${{ github.workspace }}/target
+          PACKAGE: ${{ matrix.target.package }}
+          TEST_CMD: ${{ matrix.target.test }}
+          MAX_COMMITS: ${{ inputs.max_commits }}
+        run: node --experimental-strip-types --no-warnings src/verify-replay.ts
+      - name: Summary
+        if: always()
+        run: cat reports/verify-*.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-${{ strategy.job-index }}
+          path: |
+            data/
+            reports/
+          if-no-files-found: ignore
