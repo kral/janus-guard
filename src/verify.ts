@@ -346,7 +346,7 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
         } else {
           // a function that no longer exists in the new file was removed or renamed, not left untested
           const headSource = readFileSync(join(head, rel), 'utf8');
-          const fns = [...c.fns].filter((f) => !now?.fns.has(f) && new RegExp(`\\b${f.replace(/[$]/g, '\\$')}\\b`).test(headSource));
+          const fns = [...c.fns].filter((f) => !now?.fns.has(f) && new RegExp(`\\b${f.replace(/[$]/g, '\\$')}\\b`).test(headSource) && !bodyRan(headSource, f, now));
           if (fns.length) lost.push(`${rel} functions ${fns.join(', ')}`);
         }
       }
@@ -361,6 +361,27 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
     git(root, ['worktree', 'remove', '--force', head]);
   }
   return checks;
+}
+
+/**
+ * Coverage tools name functions differently when the declaration style changes (`function f` → `const f = () =>`
+ * is often anonymous to Istanbul), so before reporting a function as no longer exercised, look at its body in the
+ * new file: any executed byte from the declaration to the next top-level line means it still runs.
+ */
+export function bodyRan(source: string, name: string, now: Cov | undefined): boolean {
+  if (!now) return false;
+  const esc = name.replace(/[$]/g, '\\$');
+  const decl = new RegExp(`(^|\\n)[ \\t]*(export\\s+)?(default\\s+)?(async\\s+)?(function\\s*\\*?\\s*${esc}\\b|(const|let|var)\\s+${esc}\\s*=)`).exec(source);
+  if (!decl) return false;
+  const start = decl.index + decl[1].length;
+  const nextTop = source.slice(start + 1).search(/\n(?=\S)/);
+  const end = nextTop < 0 ? source.length : start + 1 + nextTop + 1;
+  // the first line holds the signature, which runs at module load even when the function is never called;
+  // count from the line after it, unless the whole function is that one line
+  const firstEol = source.indexOf('\n', start);
+  const from = firstEol >= 0 && firstEol + 1 < end ? firstEol + 1 : start;
+  for (let i = from; i < end && i < now.hit.length; i++) if (now.hit[i] && /\S/.test(source[i])) return true;
+  return false;
 }
 
 function compact(lines: number[]): string {

@@ -34,3 +34,13 @@ test('istanbul coverage: branches inside a line and function names', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a function counts as exercised when its body ran, whatever the coverage tool called it', async () => {
+  const { bodyRan } = await import('../src/verify.ts');
+  const source = 'export const read = (s: string) =>\n  s.trim();\nexport const other = 1;\n';
+  const hit = new Uint8Array(source.length);
+  const cov = { lines: new Set<number>(), fns: new Set<string>(), hit, source };
+  assert.equal(bodyRan(source, 'read', cov), false);
+  hit[source.indexOf('s.trim')] = 1;
+  assert.equal(bodyRan(source, 'read', cov), true);
+});
