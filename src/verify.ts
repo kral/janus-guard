@@ -59,7 +59,7 @@ function packageOf(root: string, file: string, pkg: string): string {
 }
 
 function run(cmd: string, file: string, cwd: string, timeoutS: number, extraEnv: Record<string, string> = {}): { outcome: Outcome; output: string } {
-  const r = spawnSync('sh', ['-c', cmd.replaceAll('{file}', JSON.stringify(file))], {
+  const r = spawnSync('sh', ['-c', cmd.replaceAll('{file}', JSON.stringify(file)).replaceAll('{coverageDir}', extraEnv.COVERAGE_DIR ?? '')], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutS * 1000,
@@ -83,8 +83,10 @@ export interface VerifyOptions {
   testCmd: string;
   timeoutS: number;
   declarations?: string[];
-  /** Also measure which product code only the old test exercised (V8 coverage; plain JS runners). */
+  /** Also measure which product code only the old test exercised. */
   coverage?: boolean;
+  /** Runs per side; code counts as exercised before only when every run executed it (default 2). */
+  coverageRuns?: number;
 }
 
 export function verify(o: VerifyOptions): Check[] {
@@ -199,6 +201,7 @@ export function runVerify(argv: string[], cwd = process.cwd()): { code: number; 
     testCmd: arg(argv, '--test-cmd', 'npx vitest run {file}'),
     timeoutS: Number(arg(argv, '--timeout', '180')),
     coverage: argv.includes('--coverage'),
+    coverageRuns: Number(arg(argv, '--coverage-runs', '2')),
   };
   const body = pullRequestBody();
   if (body) opts.declarations = [...commitMessages({ cwd, base: opts.base, head: opts.head }), body];
@@ -213,7 +216,7 @@ export function runVerify(argv: string[], cwd = process.cwd()): { code: number; 
 
 // ---- V8 coverage (function and line level)
 
-interface Cov {
+export interface Cov {
   lines: Set<number>;
   fns: Set<string>;
   /** 1 where a byte of the source ran: catches branches inside one line (a ternary, a short-circuit) */
@@ -280,32 +283,28 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
   const base = worktree(root, baseSha);
   const head = worktree(root, o.head);
   try {
-    // what each old test file exercised on the old code
+    const runs = Math.max(1, o.coverageRuns ?? 2);
+    // what each old test file exercised on the old code, in every run (stable code only)
     const before = new Map<string, Map<string, Cov>>();
     for (const file of oldFiles) {
       const pkg = pkgOf(file);
       linkModules(root, base, pkg);
-      const dir = mkdtempSync(join(tmpdir(), 'janus-cov-'));
-      run(o.testCmd, relative(pkg, file), join(base, pkg), o.timeoutS, { NODE_V8_COVERAGE: dir });
-      before.set(file, readCoverage(dir, base));
-      rmSync(dir, { recursive: true, force: true });
+      let stable: Map<string, Cov> | null = null;
+      for (let r = 0; r < runs; r++) {
+        const cov = collect(o.testCmd, relative(pkg, file), join(base, pkg), base, o.timeoutS);
+        stable = stable ? intersect(stable, cov) : cov;
+      }
+      before.set(file, stable!);
     }
-    // what the whole suite exercises on the new code
+    // what the whole suite exercises on the new code, in any run
     const all = git(head, ['ls-files']).split('\n').filter((p) => isTestFile(p) && (o.pkg === 'auto' || o.pkg === '.' || p.startsWith(`${o.pkg}/`)));
     const after = new Map<string, Cov>();
-    for (const file of all) {
-      const pkg = pkgOf(file);
-      linkModules(root, head, pkg);
-      const dir = mkdtempSync(join(tmpdir(), 'janus-cov-'));
-      run(o.testCmd, relative(pkg, file), join(head, pkg), o.timeoutS, { NODE_V8_COVERAGE: dir });
-      for (const [rel, c] of readCoverage(dir, head)) {
-        const e = after.get(rel) ?? { lines: new Set<number>(), fns: new Set<string>(), hit: new Uint8Array(c.source.length), source: c.source };
-        c.lines.forEach((l) => e.lines.add(l));
-        c.fns.forEach((f) => e.fns.add(f));
-        for (let i = 0; i < c.hit.length && i < e.hit.length; i++) if (c.hit[i]) e.hit[i] = 1;
-        after.set(rel, e);
+    for (let r = 0; r < runs; r++) {
+      for (const file of all) {
+        const pkg = pkgOf(file);
+        linkModules(root, head, pkg);
+        unionInto(after, collect(o.testCmd, relative(pkg, file), join(head, pkg), head, o.timeoutS));
       }
-      rmSync(dir, { recursive: true, force: true });
     }
     for (const [file, cov] of before) {
       const lost: string[] = [];
@@ -352,4 +351,100 @@ function compact(lines: number[]): string {
     i = j;
   }
   return parts.join(', ');
+}
+
+/**
+ * Coverage of one test run. With "{coverageDir}" in the test command the runner writes an Istanbul
+ * coverage-final.json there (Vitest: --coverage.enabled --coverage.reporter=json --coverage.reportsDirectory={coverageDir});
+ * otherwise raw V8 coverage is collected through NODE_V8_COVERAGE (plain JavaScript in Node).
+ */
+function collect(cmd: string, file: string, cwd: string, worktreeRoot: string, timeoutS: number): Map<string, Cov> {
+  const dir = mkdtempSync(join(tmpdir(), 'janus-cov-'));
+  try {
+    if (cmd.includes('{coverageDir}')) {
+      run(cmd.replaceAll('{coverageDir}', dir), file, cwd, timeoutS);
+      const json = join(dir, 'coverage-final.json');
+      return existsSync(json) ? readIstanbul(JSON.parse(readFileSync(json, 'utf8')), worktreeRoot) : new Map();
+    }
+    run(cmd, file, cwd, timeoutS, { NODE_V8_COVERAGE: dir });
+    return readCoverage(dir, worktreeRoot);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interface IstanbulLoc {
+  start: { line: number; column: number | null };
+  end: { line: number; column: number | null };
+}
+export interface IstanbulFile {
+  path: string;
+  statementMap: Record<string, IstanbulLoc>;
+  s: Record<string, number>;
+  fnMap: Record<string, { name: string; loc: IstanbulLoc }>;
+  f: Record<string, number>;
+  branchMap: Record<string, { locations: IstanbulLoc[] }>;
+  b: Record<string, number[]>;
+}
+
+/** Istanbul JSON (source-mapped to the original TS/TSX) → the same byte-level shape as V8 coverage. */
+export function readIstanbul(data: Record<string, IstanbulFile>, worktreeRoot: string): Map<string, Cov> {
+  const out = new Map<string, Cov>();
+  for (const entry of Object.values(data)) {
+    const rel = relative(worktreeRoot, entry.path);
+    if (rel.startsWith('..') || rel.includes('node_modules') || isTestFile(rel)) continue;
+    let source: string;
+    try {
+      source = readFileSync(entry.path, 'utf8');
+    } catch {
+      continue;
+    }
+    const lineStart = [0];
+    for (let i = 0; i < source.length; i++) if (source[i] === '\n') lineStart.push(i + 1);
+    const offset = (p: { line: number; column: number | null }, end: boolean) => {
+      const ls = lineStart[p.line - 1] ?? source.length;
+      const le = lineStart[p.line] !== undefined ? lineStart[p.line] - 1 : source.length;
+      return p.column === null || p.column === undefined ? (end ? le : ls) : Math.min(ls + p.column, le);
+    };
+    const counts = new Int32Array(source.length).fill(-1);
+    const paint = (loc: IstanbulLoc, n: number) => counts.fill(n, offset(loc.start, false), Math.min(offset(loc.end, true) + 1, source.length));
+    for (const [k, loc] of Object.entries(entry.statementMap)) paint(loc, entry.s[k] ?? 0);
+    for (const [k, br] of Object.entries(entry.branchMap)) br.locations.forEach((loc, j) => loc.start.line && paint(loc, entry.b[k]?.[j] ?? 0));
+    const hit = new Uint8Array(source.length);
+    const lines = new Set<number>();
+    let line = 1;
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] === '\n') line++;
+      else if (counts[i] > 0) {
+        hit[i] = 1;
+        if (/\S/.test(source[i])) lines.add(line);
+      }
+    }
+    const fns = new Set<string>();
+    for (const [k, fn] of Object.entries(entry.fnMap)) if ((entry.f[k] ?? 0) > 0 && fn.name && !fn.name.startsWith('(anonymous')) fns.add(fn.name);
+    out.set(rel, { lines, fns, hit, source });
+  }
+  return out;
+}
+
+function intersect(a: Map<string, Cov>, b: Map<string, Cov>): Map<string, Cov> {
+  const out = new Map<string, Cov>();
+  for (const [rel, x] of a) {
+    const y = b.get(rel);
+    if (!y) continue;
+    const hit = new Uint8Array(x.hit.length);
+    for (let i = 0; i < hit.length; i++) hit[i] = x.hit[i] && y.hit[i] ? 1 : 0;
+    out.set(rel, { source: x.source, hit, lines: new Set([...x.lines].filter((l) => y.lines.has(l))), fns: new Set([...x.fns].filter((f) => y.fns.has(f))) });
+  }
+  return out;
+}
+
+function unionInto(acc: Map<string, Cov>, add: Map<string, Cov>): void {
+  for (const [rel, c] of add) {
+    const e = acc.get(rel) ?? { lines: new Set<number>(), fns: new Set<string>(), hit: new Uint8Array(c.source.length), source: c.source };
+    c.lines.forEach((l) => e.lines.add(l));
+    c.fns.forEach((f) => e.fns.add(f));
+    for (let i = 0; i < c.hit.length && i < e.hit.length; i++) if (c.hit[i]) e.hit[i] = 1;
+    acc.set(rel, e);
+  }
 }

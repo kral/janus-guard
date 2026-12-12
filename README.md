@@ -78,8 +78,13 @@ npx janus-guard verify --base origin/main --package packages/app --test-cmd "npx
 - **coverage lost** (`--coverage`) – the previous test files run on the old code with V8 coverage, the whole
   suite runs on the new code. Code that only the removed or changed tests executed – down to a branch inside a
   line, such as one side of a ternary – is reported with file and lines. This answers "is it tested elsewhere?"
-  by measurement. Works with test runners that run plain JavaScript in Node (node:test, Jest without transforms);
-  transformed sources (Vitest, ts-jest) need the runner's own coverage, which is not wired in yet.
+  by measurement. Each side runs twice (`--coverage-runs`): code counts as exercised before only when every
+  run executed it, so timing-dependent branches do not show up as losses. Functions removed or renamed in the
+  new code are not reported.
+  - plain JavaScript in Node (node:test): raw V8 coverage, nothing to configure
+  - Vitest and other runners with Istanbul JSON output: put `{coverageDir}` in the test command, e.g.
+    `--test-cmd "npx vitest run {file} --coverage.enabled --coverage.provider=v8 --coverage.reporter=json --coverage.reportsDirectory={coverageDir}"`
+    (needs `@vitest/coverage-v8` in the project); positions are mapped back to the TS/TSX sources
 
 `janus-guard check` asks the same question statically: when a test or assertion is removed, it searches the
 test files of the new tree (`git grep`) for the same call with the same expected value. Found: the removal is
