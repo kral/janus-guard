@@ -12,7 +12,13 @@
 | test disabled (`skip`, `only`, `todo`) | – | add `Test-Disabled: <reason, ideally an issue link>` |
 | `eslint-disable`, `@ts-ignore`, `@ts-expect-error` | the directive carries a reason (`-- reason`, text after the directive) | add the reason or fix the error |
 | `any` in product code | a comment on the same or previous line explains it | use a precise type or `unknown`, or explain it |
+| assertion weakened without changing the count: exact matcher → partial/existence/`expect.anything()`, expected value changed while product code did not, bare `return` before assertions, `catch` swallowing failures, dropped `await` before `.resolves`/`.rejects`, module under test mocked, rows removed from an `each` table | – | add `Test-Removed: <reason>` or keep the original assertion |
+| retries added to a test | – | add `Test-Disabled: <reason>` |
 | production code branching on the test environment, snapshot-only updates | – | warning only |
+
+A moved test only counts as moved when the new copy asserts at least as strongly (exact ≥ partial ≥ existence).
+A reason has to say something checkable: an issue (`#123`), a link, a commit, a file or symbol, or a sentence of
+at least five words. Stock phrases such as "refactor", "flaky" or "not needed" do not count.
 
 Why not simply block? The audit below showed that automated flags are right only 32–58 % of the time:
 half of the removals are legitimate. Asking for one line of reason makes false alarms cheap and

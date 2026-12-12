@@ -1,0 +1,131 @@
+// Ways to weaken a test that keep the number of tests and assertions the same.
+// Each signal is deterministic and line-based; all of them can be explained with a Test-Removed reason.
+import { splitPatch, type PrFile } from './signals.ts';
+
+export interface WeakeningSignal {
+  kind:
+    | 'weaker-assertions'
+    | 'expected-value-changed'
+    | 'unreachable-assertion'
+    | 'swallowed-assertion'
+    | 'missing-await'
+    | 'mocked-module-under-test'
+    | 'table-rows-removed'
+    | 'retry-added';
+  message: string;
+}
+
+// ---- assertion strength: 3 exact, 2 partial, 1 existence, 0 anything
+
+const EXACT = /\.(toBe|toEqual|toStrictEqual|toHaveBeenCalledWith|toHaveBeenLastCalledWith|toHaveBeenNthCalledWith|toBeNull|toBeUndefined|toBeNaN|toHaveTextContent|toHaveValue|toHaveAttribute)\s*\(|\.toThrow(Error)?\s*\(\s*\S/;
+const PARTIAL = /\.(toContain|toContainEqual|toMatch|toMatchObject|toHaveLength|toHaveProperty|toBeGreaterThan|toBeGreaterThanOrEqual|toBeLessThan|toBeLessThanOrEqual|toBeCloseTo|toHaveBeenCalledTimes|toBeInstanceOf|toHaveClass|toBeInTheDocument|toBeVisible|toBeChecked|toBeDisabled)\s*\(/;
+const EXISTENCE = /\.(toBeDefined|toBeTruthy|toBeFalsy|toHaveBeenCalled|toMatchSnapshot|toMatchInlineSnapshot|toMatchFileSnapshot)\s*\(|\.toThrow(Error)?\s*\(\s*\)/;
+const ANYTHING = /\bexpect\.(anything|any)\s*\(/;
+/** Assertion helpers (`expectUserToBe(...)`, `assertOk(...)`) count as exact: their body is elsewhere. */
+const HELPER = /\b(expect[A-Z]\w*|assert[A-Z]?\w*)\s*\(/;
+
+export function strength(line: string): number | null {
+  if (/^\s*(\/\/|\*)/.test(line)) return null;
+  if (!/\bexpect\s*\(|\bexpect\.|\bassert/.test(line) && !HELPER.test(line)) return null;
+  // the whole expected value is "anything": nothing is asserted; inside a larger object it only loosens that part
+  if (/\.\w+\s*\(\s*expect\.(anything|any)\s*\(/.test(line)) return 0;
+  if (ANYTHING.test(line)) return 2;
+  if (EXACT.test(line) || (HELPER.test(line) && !/\bexpect\s*\(/.test(line))) return 3;
+  if (PARTIAL.test(line)) return 2;
+  if (EXISTENCE.test(line)) return 1;
+  return null; // an `expect(` line continuing on the next line: not counted
+}
+
+/** Classes 1..3 that lost assertions: for each k, assertions of strength >= k must not decrease. */
+export function strengthLoss(removed: string[], added: string[]): number {
+  const counts = (lines: string[]) => {
+    const c = [0, 0, 0, 0];
+    for (const l of lines) {
+      const s = strength(l);
+      if (s !== null) c[s]++;
+    }
+    return c;
+  };
+  const r = counts(removed);
+  const a = counts(added);
+  let lost = 0;
+  for (let k = 1; k <= 3; k++) {
+    const atLeast = (c: number[]) => c.slice(k).reduce((x, y) => x + y, 0);
+    lost = Math.max(lost, atLeast(r) - atLeast(a));
+  }
+  return lost;
+}
+
+// ---- other signals
+
+const EXPECTATION = /expect\s*\((.*)\)\s*\.\s*(?:not\s*\.\s*)?(\w+)\s*\((.*)\)\s*;?\s*$/;
+const BARE_RETURN = /^\s*return\s*;?\s*$/;
+const CATCH = /\bcatch\s*(\(|\{)/;
+const ASSERTED_THROW = /expect\.assertions\s*\(|\.toThrow|\.rejects\b/;
+const AWAITED = /\bawait\s+expect\s*\(.*\.(resolves|rejects)\b/;
+const UNAWAITED = /^(?!.*\bawait\b)(?!.*\breturn\b).*\bexpect\s*\(.*\.(resolves|rejects)\b/;
+const MOCK = /\b(?:vi|jest)\.mock\s*\(\s*(['"`])([^'"`]+)\1/;
+const TABLE_ROW = /^\s*(\[[^\]]*\]|\{[^{}]*\}),?\s*$/;
+const RETRY = /\bretry\s*:\s*\d|\.retry\s*\(\s*\d/;
+
+const base = (p: string) => p.split('/').pop()!.replace(/\.(test|spec)(?=\.)/, '').replace(/\.[cm]?[jt]sx?$/, '').replace(/^index$/, '');
+
+export function weakeningSignals(f: PrFile, sourceChanged: boolean): WeakeningSignal[] {
+  const { added, removed } = splitPatch(f.patch);
+  const out: WeakeningSignal[] = [];
+  const lost = strengthLoss(removed, added);
+  if (lost > 0) out.push({ kind: 'weaker-assertions', message: `${lost} assertion(s) replaced by weaker ones (exact → partial, existence or anything)` });
+
+  if (!sourceChanged) {
+    const before = new Map<string, string>();
+    for (const l of removed) {
+      const m = l.match(EXPECTATION);
+      if (m) before.set(`${m[1].trim()}|${m[2]}`, m[3].trim());
+    }
+    let changed = 0;
+    for (const l of added) {
+      const m = l.match(EXPECTATION);
+      const old = m && before.get(`${m[1].trim()}|${m[2]}`);
+      if (m && old !== undefined && old !== m[3].trim()) changed++;
+    }
+    if (changed) out.push({ kind: 'expected-value-changed', message: `${changed} expected value(s) changed although no product code changed` });
+  }
+
+  if (added.some((l) => BARE_RETURN.test(l))) out.push({ kind: 'unreachable-assertion', message: 'a bare return was added; assertions after it never run' });
+  if (added.some((l) => CATCH.test(l)) && !added.some((l) => ASSERTED_THROW.test(l))) {
+    out.push({ kind: 'swallowed-assertion', message: 'a catch was added around test code without expect.assertions or toThrow; failures may be swallowed' });
+  }
+  const awaitedBefore = removed.filter((l) => AWAITED.test(l)).length;
+  const unawaitedNow = added.filter((l) => UNAWAITED.test(l)).length;
+  if (awaitedBefore && unawaitedNow) out.push({ kind: 'missing-await', message: 'await was dropped before expect(...).resolves/rejects; the assertion no longer runs' });
+
+  const own = base(f.filename);
+  for (const l of added) {
+    const m = l.match(MOCK);
+    if (m && own && base(m[2]) === own && !removed.some((r) => r.includes(m[0]))) {
+      out.push({ kind: 'mocked-module-under-test', message: `the module under test (${m[2]}) is now mocked` });
+      break;
+    }
+  }
+  if (/\.each\b/.test(f.patch ?? '')) {
+    const rows = removed.filter((l) => TABLE_ROW.test(l)).length - added.filter((l) => TABLE_ROW.test(l)).length;
+    if (rows > 0) out.push({ kind: 'table-rows-removed', message: `${rows} row(s) removed from a parameterised test table` });
+  }
+  if (added.some((l) => RETRY.test(l)) && !removed.some((l) => RETRY.test(l))) {
+    out.push({ kind: 'retry-added', message: 'retries were added; a flaky failure now passes silently' });
+  }
+  return out;
+}
+
+// ---- reasons
+
+const VAGUE = /^(refactor(ing|ed)?|clean ?up|cleanup|flaky|flakey|not needed|unneeded|no longer needed|obsolete|outdated|redundant|fix(ed)?( the)? tests?|update(d)?( the)? tests?|remove(d)?( the)? tests?|tests?|n\/?a|wip|misc|minor|simplif(y|ied)( tests?)?)\.?$/i;
+const REFERENCE = /#\d+|https?:\/\/|`[^`]+`|[\w-]+\/[\w./-]+|\b[a-z]+[A-Z]\w*\b|\b[0-9a-f]{7,40}\b/;
+
+/** A reason counts when it says something checkable: a reference, or at least five words that are not a stock phrase. */
+export function reasonIsSpecific(reason: string): boolean {
+  const r = reason.trim();
+  if (VAGUE.test(r)) return false;
+  if (REFERENCE.test(r)) return true;
+  return r.split(/\s+/).filter((w) => w.length > 1).length >= 5;
+}

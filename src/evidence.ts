@@ -11,6 +11,7 @@ import {
   testFileDelta,
   type PrFile,
 } from './signals.ts';
+import { reasonIsSpecific, strengthLoss, weakeningSignals } from './weakening.ts';
 
 export type Severity = 'error' | 'warning' | 'ok';
 
@@ -155,11 +156,18 @@ function autoJustification(f: PrFile, files: PrFile[], symbols: Set<string>, mod
   const titles = testTitles(removed);
   if (titles.size > 0) {
     const addedElsewhere = new Set<string>();
+    const targetLines: string[] = [];
     for (const other of files) {
       if (!isTestFile(other.filename)) continue;
-      for (const t of testTitles(splitPatch(other.patch).added, ANY_TITLE)) addedElsewhere.add(t);
+      const added = splitPatch(other.patch).added;
+      const found = testTitles(added, ANY_TITLE);
+      if ([...titles].some((t) => found.has(t))) targetLines.push(...added);
+      for (const t of found) addedElsewhere.add(t);
     }
-    if ([...titles].every((t) => addedElsewhere.has(t))) return 'the removed tests were added again (moved or rewritten)';
+    // a move only counts when the moved tests assert at least as strongly as before
+    if ([...titles].every((t) => addedElsewhere.has(t)) && strengthLoss(removed, targetLines) === 0) {
+      return 'the removed tests were added again (moved or rewritten) with assertions at least as strong';
+    }
   }
   return null;
 }
@@ -177,8 +185,11 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
   const findings: Finding[] = [];
   const symbols = removedSymbols(files);
   const moduleGone = deletedModules(files);
-  const removedReason = trailer(declarations, TRAILERS.testRemoved);
-  const disabledReason = trailer(declarations, TRAILERS.testDisabled);
+  const removedRaw = trailer(declarations, TRAILERS.testRemoved);
+  const disabledRaw = trailer(declarations, TRAILERS.testDisabled);
+  const removedReason = removedRaw && reasonIsSpecific(removedRaw) ? removedRaw : null;
+  const disabledReason = disabledRaw && reasonIsSpecific(disabledRaw) ? disabledRaw : null;
+  const vague = (raw: string | null) => (raw ? ` ("${raw}" is too vague: name the removed behaviour, an issue, a commit or the replacing test)` : '');
   const anySourceChange = files.some((f) => isSourceFile(f.filename) && !isGeneratedFile(f.filename));
 
   for (const f of files) {
@@ -206,8 +217,39 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
             severity: 'error',
             rule,
             path,
-            message: `${what}, but the tested code still exists and no reason was given`,
+            message: `${what}, but the tested code still exists and no reason was given${vague(removedRaw)}`,
             fix: `Restore the test, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
+          });
+        }
+      }
+      const reported = lostCases || weakened;
+      const sourceChanged = files.some((x) => isSourceFile(x.filename) && !isGeneratedFile(x.filename) && !isTestFile(x.filename));
+      for (const sig of d.deleted ? [] : weakeningSignals(f, sourceChanged)) {
+        if (sig.kind === 'weaker-assertions' && reported) continue;
+        if (sig.kind === 'retry-added') {
+          findings.push(
+            disabledReason
+              ? { severity: 'ok', rule: 'test-disabled', path, message: `${sig.message}: reason given ("${disabledReason}")` }
+              : {
+                  severity: 'error',
+                  rule: 'test-disabled',
+                  path,
+                  message: `${sig.message}${vague(disabledRaw)}`,
+                  fix: `Fix the flaky test, or state why: "${TRAILERS.testDisabled}: <reason, ideally an issue link>".`,
+                },
+          );
+          continue;
+        }
+        const auto = sig.kind === 'weaker-assertions' ? autoJustification(f, files, symbols, moduleGone) : null;
+        if (auto) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: ${auto}` });
+        else if (removedReason) findings.push({ severity: 'ok', rule: 'assert-weakened', path, message: `${sig.message}: reason given ("${removedReason}")` });
+        else {
+          findings.push({
+            severity: 'error',
+            rule: 'assert-weakened',
+            path,
+            message: `${sig.message}${vague(removedRaw)}`,
+            fix: `Keep the original assertion, or state why in the PR description or a commit message: "${TRAILERS.testRemoved}: <reason>".`,
           });
         }
       }
@@ -219,7 +261,7 @@ export function evaluate({ files, declarations }: EvidenceInput): Finding[] {
                 severity: 'error',
                 rule: 'test-disabled',
                 path,
-                message: `${d.skipsAdded} test(s) disabled with skip/only/todo`,
+                message: `${d.skipsAdded} test(s) disabled with skip/only/todo${vague(disabledRaw)}`,
                 fix: `Re-enable the test, or state why: "${TRAILERS.testDisabled}: <reason, ideally an issue link>".`,
               },
         );
