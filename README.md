@@ -59,6 +59,26 @@ For Claude Code, a `Stop` hook gives the agent the findings before it reports th
 }
 ```
 
+## Verify by running tests (prototype)
+
+The diff alone cannot tell "removed a duplicate" from "removed a safety net". `janus-guard verify` runs the
+tests across versions instead:
+
+- **old tests on new code** – the previous version of every modified or deleted test file runs against the new
+  code. Passing: nothing it checked was lost. Failing: the change altered behaviour the old test pinned, so it
+  needs a reason (`Test-Removed: …`) or a fix.
+- **new tests on old code** – when product code changed, the new tests run against the old code. Failing
+  ("red") means they pin the change, as in TDD; passing means they would not notice a revert. Changed code
+  without any changed test asks for a failing test first.
+
+```sh
+npx janus-guard verify --base origin/main --package packages/app --test-cmd "npx vitest run {file}"
+```
+
+It uses git worktrees and the dependencies installed in the current checkout, so run it where the project is
+installed (CI after `npm ci`, or locally). It reports by default; `--strict` fails on an old test that breaks
+without a stated reason.
+
 ## The audit
 
 **Do AI coding agents quietly weaken the safety nets of a codebase?** This repository is a public,

@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { evaluate, summarise, TRAILERS, type Finding } from './evidence.ts';
 import { changedFiles, commitMessages, pullRequestBody } from './gitdiff.ts';
+import { runVerify } from './verify.ts';
 
 interface Options {
   base: string;
@@ -93,6 +94,13 @@ function render(findings: Finding[], format: Options['format']): string {
 }
 
 export function run(argv: string[], cwd = process.cwd()): { code: number; output: string } {
+  if (argv[0] === 'verify') {
+    try {
+      return runVerify(argv.slice(1), cwd);
+    } catch (e) {
+      return { code: 2, output: (e as Error).message };
+    }
+  }
   let opts: Options;
   try {
     opts = parseArgs(argv, cwd);
