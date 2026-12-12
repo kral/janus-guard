@@ -87,6 +87,8 @@ export interface VerifyOptions {
   coverage?: boolean;
   /** Runs per side; code counts as exercised before only when every run executed it (default 2). */
   coverageRuns?: number;
+  /** Command that runs the whole suite at once with coverage (needs {coverageDir}); default: testCmd per test file. */
+  suiteCmd?: string;
 }
 
 export function verify(o: VerifyOptions): Check[] {
@@ -202,6 +204,7 @@ export function runVerify(argv: string[], cwd = process.cwd()): { code: number; 
     timeoutS: Number(arg(argv, '--timeout', '180')),
     coverage: argv.includes('--coverage'),
     coverageRuns: Number(arg(argv, '--coverage-runs', '2')),
+    suiteCmd: argv.includes('--suite-cmd') ? arg(argv, '--suite-cmd', '') : undefined,
   };
   const body = pullRequestBody();
   if (body) opts.declarations = [...commitMessages({ cwd, base: opts.base, head: opts.head }), body];
@@ -300,6 +303,12 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
     const all = git(head, ['ls-files']).split('\n').filter((p) => isTestFile(p) && (o.pkg === 'auto' || o.pkg === '.' || p.startsWith(`${o.pkg}/`)));
     const after = new Map<string, Cov>();
     for (let r = 0; r < runs; r++) {
+      if (o.suiteCmd) {
+        for (const pkg of new Set(all.map(pkgOf))) linkModules(root, head, pkg);
+        linkModules(root, head, '.');
+        unionInto(after, collect(o.suiteCmd, '', head, head, o.timeoutS * 10));
+        continue;
+      }
       for (const file of all) {
         const pkg = pkgOf(file);
         linkModules(root, head, pkg);

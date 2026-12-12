@@ -17,6 +17,7 @@ const testCmd = process.env.TEST_CMD || 'npx vitest run {file}';
 const max = Number(process.env.MAX_COMMITS || 60);
 const timeoutS = Number(process.env.TIMEOUT_S || 180);
 const coverage = process.env.COVERAGE === '1';
+const suiteCmd = process.env.SUITE_CMD || undefined;
 const own = repo.startsWith('kral/');
 if (!repo || !dir) throw new Error('REPO and REPO_DIR are required');
 
@@ -50,7 +51,7 @@ for (const sha of commits) {
   const t0 = Date.now();
   let checks: Check[];
   try {
-    checks = verify({ cwd: dir, base: `${sha}^`, head: sha, pkg, testCmd, timeoutS, declarations: [message], coverage });
+    checks = verify({ cwd: dir, base: `${sha}^`, head: sha, pkg, testCmd, timeoutS, declarations: [message], coverage, suiteCmd });
   } catch (e) {
     console.warn(`${sha.slice(0, 7)}: ${(e as Error).message.split('\n')[0]}`);
     continue;
