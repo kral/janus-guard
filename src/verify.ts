@@ -39,8 +39,21 @@ function worktree(root: string, ref: string): string {
 }
 
 /** Reuse installed dependencies of the current checkout (a prototype shortcut: assumes compatible lockfiles). */
+function workspaceModules(root: string): string[] {
+  // npm/pnpm/yarn workspaces keep some dependencies in <group>/<package>/node_modules
+  const out: string[] = [];
+  for (const group of readdirSync(root, { withFileTypes: true })) {
+    if (!group.isDirectory() || group.name.startsWith('.') || group.name === 'node_modules') continue;
+    if (existsSync(join(root, group.name, 'node_modules'))) out.push(group.name);
+    for (const pkg of readdirSync(join(root, group.name), { withFileTypes: true })) {
+      if (pkg.isDirectory() && existsSync(join(root, group.name, pkg.name, 'node_modules'))) out.push(join(group.name, pkg.name));
+    }
+  }
+  return out;
+}
+
 function linkModules(root: string, dir: string, pkgDir: string): void {
-  for (const p of new Set([pkgDir, '.'])) {
+  for (const p of new Set([pkgDir, '.', ...workspaceModules(root)])) {
     const from = join(root, p, 'node_modules');
     const to = join(dir, p, 'node_modules');
     if (existsSync(from) && !existsSync(to) && existsSync(join(dir, p))) symlinkSync(from, to, 'dir');
