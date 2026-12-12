@@ -31,7 +31,9 @@ interface Row {
   checks: Check[];
 }
 const rows: Row[] = [];
-const commits = git(['log', '--first-parent', '--format=%H', `-n${max * 4}`]).trim().split('\n');
+// SINCE (e.g. "26 hours ago") limits a nightly run to what was merged since the previous one
+const since = process.env.SINCE ? [`--since=${process.env.SINCE}`] : [];
+const commits = git(['log', '--first-parent', '--format=%H', `-n${max * 4}`, ...since]).trim().split('\n').filter(Boolean);
 let skippedLock = 0;
 for (const sha of commits) {
   if (rows.length >= max) break;
