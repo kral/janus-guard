@@ -6,7 +6,9 @@
 // are skipped: the installed dependencies would not match them.
 // Output: data/verify-<repo>.jsonl and reports/verify-<repo>.md (aggregate; links only for the owner's repos).
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { verify, type Check } from './verify.ts';
 import { isSourceFile, isTestFile } from './signals.ts';
 
@@ -31,6 +33,20 @@ interface Row {
   checks: Check[];
 }
 const rows: Row[] = [];
+
+// Results are stored per commit as soon as they exist, so a cancelled or timed-out run resumes where it stopped.
+// The key covers the tool version and every option that changes a result; a new janus-guard version recomputes.
+const CACHE_DIR = process.env.VERIFY_CACHE_DIR || '.cache/verify';
+const TOOL_VERSION = createHash('sha256')
+  .update(await Promise.all(['verify.ts', 'gitdiff.ts', 'signals.ts', 'evidence.ts'].map((f) => readFile(new URL(f, import.meta.url), 'utf8'))).then((t) => t.join('\0')))
+  .update(JSON.stringify({ pkg, testCmd, coverage, suiteCmd: suiteCmd ?? null, runs: process.env.COVERAGE_RUNS ?? '2' }))
+  .digest('hex')
+  .slice(0, 16);
+const cacheFile = (sha: string) => join(CACHE_DIR, repo.replace('/', '__'), `${sha}.${TOOL_VERSION}.json`);
+let resumed = 0;
+await mkdir('data', { recursive: true });
+const progress = `data/verify-${repo.replace('/', '__')}.progress.jsonl`;
+await writeFile(progress, '');
 // SINCE (e.g. "26 hours ago") limits a nightly run to what was merged since the previous one
 const since = process.env.SINCE ? [`--since=${process.env.SINCE}`] : [];
 const commits = git(['log', '--first-parent', '--format=%H', `-n${max * 4}`, ...since]).trim().split('\n').filter(Boolean);
@@ -51,6 +67,15 @@ for (const sha of commits) {
   }
   const message = git(['log', '-1', '--format=%B', sha]);
   const t0 = Date.now();
+  try {
+    const cached = JSON.parse(await readFile(cacheFile(sha), 'utf8')) as Row;
+    rows.push(cached);
+    resumed++;
+    console.log(`${sha.slice(0, 7)} resumed from an earlier run`);
+    continue;
+  } catch {
+    /* not computed yet */
+  }
   let checks: Check[];
   try {
     checks = verify({ cwd: dir, base: `${sha}^`, head: sha, pkg, testCmd, timeoutS, declarations: [message], coverage, suiteCmd });
@@ -58,7 +83,11 @@ for (const sha of commits) {
     console.warn(`${sha.slice(0, 7)}: ${(e as Error).message.split('\n')[0]}`);
     continue;
   }
-  rows.push({ sha, subject: message.split('\n')[0], agent: /co-authored-by:.*(claude|copilot|cursor|devin|codex)|noreply@anthropic\.com|generated with/i.test(message), checks });
+  const row: Row = { sha, subject: message.split('\n')[0], agent: /co-authored-by:.*(claude|copilot|cursor|devin|codex)|noreply@anthropic\.com|generated with/i.test(message), checks };
+  rows.push(row);
+  await mkdir(join(CACHE_DIR, repo.replace('/', '__')), { recursive: true });
+  await writeFile(cacheFile(sha), JSON.stringify(row));
+  await appendFile(progress, JSON.stringify({ repo, ...row }) + '\n');
   console.log(`${sha.slice(0, 7)} ${((Date.now() - t0) / 1000).toFixed(0)} s ${checks.map((c) => `${c.kind[0]}:${c.verdict}/${c.outcome}`).join(' ')}`);
 }
 
@@ -75,7 +104,7 @@ const neu = all.filter((c) => c.kind === 'new-tests-on-old-code' && c.file !== '
 const lines = [
   `# verify replay: ${repo}`,
   '',
-  `${rows.length} commits verified (first-parent, touching code or tests); ${skippedLock} skipped because they changed a lockfile.`,
+  `${rows.length} commits verified (first-parent, touching code or tests), ${resumed} of them resumed from earlier runs; ${skippedLock} skipped because they changed a lockfile.`,
   `Test command: \`${testCmd}\`, package: ${pkg}.`,
   '',
   '| check | result | count |',
