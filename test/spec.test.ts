@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffSpec, parseSpec, specMarkdown } from '../src/spec.ts';
+import { assertionsIn, diffSpec, parseSpec, specMarkdown } from '../src/spec.ts';
 import { assess, reportMarkdown } from '../src/report.ts';
 import type { Check } from '../src/verify.ts';
 
@@ -99,4 +99,10 @@ test('reportMarkdown: verdict line and table', () => {
   const md = reportMarkdown({ specs: [], checks: [check('old-tests-on-new-code', 'pass', 'ok')], declarations: [], files: [] });
   assert.match(md, /\*\*✅ nothing missing\*\*/);
   assert.match(md, /\| ✅ \| Old tests on the new code \| 1 pass · 0 fail \|/);
+});
+
+test('assertionsIn: whole multi-line statements, formatting-insensitive', () => {
+  const a = assertionsIn(`expect(r.provenance).toEqual({\n  mapping: 'a@1',\n  fields: { x: 1 },\n});\nexpect(list).toEqual([\n  A,\n]);`);
+  assert.deepEqual(a, ["expect(r.provenance).toEqual({ mapping: 'a@1', fields: { x: 1 } });", 'expect(list).toEqual([A]);']);
+  assert.deepEqual(assertionsIn('expect(list).toEqual([A]);'), ['expect(list).toEqual([A]);']);
 });

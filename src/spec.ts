@@ -71,6 +71,25 @@ function titleAt(src: string, i: number): string | null {
   return src.slice(i + 1, skipNonCode(src, i) - 1);
 }
 
+/** Whole assertion statements (expect(…).matcher(…) chains, assert…(…)) with whitespace collapsed. */
+export function assertionsIn(code: string): string[] {
+  const out: string[] = [];
+  const start = /(?<![\w$.])(expect(?:\.\w+)?|assert(?:\.\w+)*)\s*\(/g;
+  for (let m = start.exec(code); m; m = start.exec(code)) {
+    let j = matching(code, m.index + m[0].length - 1) + 1;
+    for (;;) {
+      const chain = /^\s*\.\s*[A-Za-z_$][\w$]*/.exec(code.slice(j));
+      if (!chain) break;
+      j += chain[0].length;
+      const ws = /^\s*/.exec(code.slice(j))![0].length;
+      if (code[j + ws] === '(') j = matching(code, j + ws) + 1;
+    }
+    out.push(code.slice(m.index, j).replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/,?\s+\)/g, ')').replace(/\{\s+/g, '{ ').replace(/,\s*([}\]])/g, ' $1').replace(/\[\s+/g, '[').replace(/\s+\]/g, ']').trim() + ';');
+    start.lastIndex = j;
+  }
+  return out;
+}
+
 /** describe/it/test calls with a literal title, nested by position. */
 export function parseSpec(src: string): SpecEntry[] {
   const calls: { start: number; end: number; name: string; modifier: string | null; title: string }[] = [];
@@ -108,11 +127,7 @@ export function parseSpec(src: string): SpecEntry[] {
       kind: c.name === 'describe' || c.name === 'suite' ? 'describe' : 'test',
       modifier: c.modifier,
       body: src.slice(c.start, c.end + 1).replace(/\s+/g, ' '),
-      assertions: src
-        .slice(c.start, c.end + 1)
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => /\b(expect|assert)\b/.test(l)),
+      assertions: assertionsIn(src.slice(c.start, c.end + 1)),
     };
   });
 }
@@ -212,7 +227,8 @@ export function specMarkdown(diffs: SpecDiff[], heading = '## Test specification
     d.changed.forEach((p, i) => {
       lines.push(`- ✏️ ${item(p)}`);
       const { removed, added } = d.assertionChanges[i] ?? { removed: [], added: [] };
-      const shown = [...removed.slice(0, 4).map((l) => `- ${l}`), ...added.slice(0, 4).map((l) => `+ ${l}`)];
+      const cut = (l: string) => (l.length > 160 ? `${l.slice(0, 157)}…` : l);
+      const shown = [...removed.slice(0, 4).map((l) => `- ${cut(l)}`), ...added.slice(0, 4).map((l) => `+ ${cut(l)}`)];
       if (shown.length) lines.push('', '  ```diff', ...shown.map((l) => `  ${l}`), '  ```', '');
     });
     for (const p of d.skipped) lines.push(`- ⏸️ ${item(p)}`);
