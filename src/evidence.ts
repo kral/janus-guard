@@ -38,6 +38,8 @@ export interface EvidenceInput {
 export const TRAILERS = {
   testRemoved: 'Test-Removed',
   testDisabled: 'Test-Disabled',
+  /** an intended behaviour change: the previous version of a test no longer passes on the new code */
+  testChanged: 'Test-Changed',
 } as const;
 
 const DECLARATION =

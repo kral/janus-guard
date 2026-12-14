@@ -12,7 +12,7 @@
 | test disabled (`skip`, `only`, `todo`) | – | add `Test-Disabled: <reason, ideally an issue link>` |
 | `eslint-disable`, `@ts-ignore`, `@ts-expect-error` | the directive carries a reason (`-- reason`, text after the directive) | add the reason or fix the error |
 | `any` in product code | a comment on the same or previous line explains it | use a precise type or `unknown`, or explain it |
-| assertion weakened without changing the count: exact matcher → partial/existence/`expect.anything()`, expected value changed while product code did not, bare `return` before assertions, `catch` swallowing failures, dropped `await` before `.resolves`/`.rejects`, module under test mocked, rows removed from an `each` table | – | add `Test-Removed: <reason>` or keep the original assertion |
+| assertion weakened without changing the count: exact matcher → partial/existence/`expect.anything()`, expected value changed while product code did not, bare `return` before assertions, `catch` swallowing failures, dropped `await` before `.resolves`/`.rejects`, module under test mocked, rows removed from an `each` table | – | add `Test-Changed: <reason>` or keep the original assertion |
 | retries added to a test | – | add `Test-Disabled: <reason>` |
 | production code branching on the test environment, snapshot-only updates | – | warning only |
 
@@ -94,6 +94,26 @@ story in the description ("redundant", "covered elsewhere") no longer overrides 
 It uses git worktrees and the dependencies installed in the current checkout, so run it where the project is
 installed (CI after `npm ci`, or locally). It reports by default; `--strict` fails on an old test that breaks
 without a stated reason.
+
+## Change report and test specification
+
+`janus-guard spec` lists, per changed test file, which `describe`/`it` cases were added (➕), removed (➖), renamed (🔁),
+changed (✏️, with the assertion lines before and after) or newly skipped (⏸️). It is meant for reviewers and as input for
+an agent writing the PR description: what behaviour the tests now pin, and how the expectations moved.
+
+`janus-guard report --verify verify.json` turns the runtime evidence of `verify --format json`, the spec changes and the
+reasons stated in trailers into one Markdown card for the PR, with a verdict and a "What is missing" list:
+
+| trailer | when |
+|---|---|
+| `Test-Changed: <what behaviour changed and why>` | an earlier version of a test fails on the new code on purpose, or an existing test's expectations change |
+| `Test-Removed: <reason>` | a test is removed and the tested code is still there |
+| `Test-Disabled: <reason>` | a test is skipped |
+
+```sh
+npx janus-guard verify --base origin/main --test-cmd 'npx vitest run {file}' --format json > verify.json
+npx janus-guard report --base origin/main --verify verify.json >> "$GITHUB_STEP_SUMMARY"
+```
 
 ## The audit
 

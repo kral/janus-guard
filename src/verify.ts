@@ -112,7 +112,7 @@ export function verify(o: VerifyOptions): Check[] {
   const tests = files.filter((f) => isTestFile(f.filename) && inPkg(f.filename));
   const sourceChanged = files.some((f) => isSourceFile(f.filename) && !isTestFile(f.filename) && inPkg(f.filename));
   const declarations = o.declarations ?? [...commitMessages({ cwd: root, base: o.base, head: o.head })];
-  const reason = trailer(declarations, TRAILERS.testRemoved);
+  const reason = trailer(declarations, TRAILERS.testChanged) ?? trailer(declarations, TRAILERS.testRemoved);
   const checks: Check[] = [];
   const pkgOf = (p: string) => packageOf(root, p, o.pkg);
   const unusable = new Set<string>();
@@ -158,7 +158,7 @@ export function verify(o: VerifyOptions): Check[] {
           checks.push({
             ...base,
             verdict: reason ? 'warning' : 'error',
-            message: `the previous version of this test fails on the new code: the change alters behaviour that the old test pinned${reason ? ` (reason given: "${reason}")` : '; confirm it is intended with "Test-Removed: <reason>" or restore the behaviour'}`,
+            message: `the previous version of this test fails on the new code: the change alters behaviour that the old test pinned${reason ? ` (reason given: "${reason}")` : '; confirm it is intended with "Test-Changed: <reason>" or restore the behaviour'}`,
             output: tail(r.output),
           });
       }

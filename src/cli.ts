@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // janus-guard check: explain or fix weakened safety nets in a change.
 //
+//   janus-guard spec   [--base <ref>] [--head <ref>]   describe/it changes as Markdown (for reviewers and agents)
+//   janus-guard report [--base <ref>] [--head <ref>] [--verify <verify.json>] [--pr-body-file <file>]
+//                      one change-quality card: verify evidence, spec changes, stated reasons, what is missing
+//
 //   janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>]
 //                     [--format text|json|github] [--warn-only]
 //
@@ -11,6 +15,8 @@ import { readFileSync } from 'node:fs';
 import { evaluate, summarise, TRAILERS, type Finding } from './evidence.ts';
 import { changedFiles, commitMessages, pullRequestBody } from './gitdiff.ts';
 import { runVerify } from './verify.ts';
+import { runReport } from './report.ts';
+import { specChanges, specMarkdown } from './spec.ts';
 import { gitCoverageLookup } from './coverage-static.ts';
 
 interface Options {
@@ -95,6 +101,17 @@ function render(findings: Finding[], format: Options['format']): string {
 }
 
 export function run(argv: string[], cwd = process.cwd()): { code: number; output: string } {
+  if (argv[0] === 'spec' || argv[0] === 'report') {
+    try {
+      const get = (n: string, d: string) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : d);
+      const base = get('--base', refExists('origin/main', cwd) ? 'origin/main' : 'main');
+      const head = get('--head', 'HEAD');
+      if (argv[0] === 'spec') return { code: 0, output: specMarkdown(specChanges(cwd, base, head)) };
+      return { code: 0, output: runReport([...argv.slice(1), '--base', base, '--head', head], cwd) };
+    } catch (e) {
+      return { code: 2, output: (e as Error).message };
+    }
+  }
   if (argv[0] === 'verify') {
     try {
       return runVerify(argv.slice(1), cwd);

@@ -1,0 +1,222 @@
+// Test specification of a change: the describe/it titles of every changed test file before and after, diffed into
+// added, removed, renamed, changed (same title, different body) and newly skipped tests. The Markdown it renders is
+// meant for people reviewing a PR and as input for an agent writing the PR description.
+//
+//   janus-guard spec [--base <ref>] [--head <ref>]      (Markdown on stdout)
+import { execFileSync } from 'node:child_process';
+
+export interface SpecEntry {
+  /** describe chain plus own title */
+  path: string[];
+  kind: 'describe' | 'test';
+  /** skip, only, todo, skipIf, runIf, fails, each … (first modifier after the name) */
+  modifier: string | null;
+  /** call text with whitespace collapsed, for change detection */
+  body: string;
+  /** assertion lines of the call (expect/assert), trimmed, for showing how expectations changed */
+  assertions: string[];
+}
+
+const CALLEE = /^(describe|suite|it|test|bench)\b/;
+const IDENT = /[A-Za-z0-9_$]/;
+
+/** Index just past a string, template or comment starting at i, or i when none starts there. */
+function skipNonCode(src: string, i: number): number {
+  const c = src[i];
+  if (c === '/' && src[i + 1] === '/') {
+    const end = src.indexOf('\n', i);
+    return end < 0 ? src.length : end;
+  }
+  if (c === '/' && src[i + 1] === '*') {
+    const end = src.indexOf('*/', i + 2);
+    return end < 0 ? src.length : end + 2;
+  }
+  if (c === '"' || c === "'" || c === '`') {
+    let j = i + 1;
+    while (j < src.length && src[j] !== c) {
+      if (src[j] === '\\') j++;
+      else if (c === '`' && src[j] === '$' && src[j + 1] === '{') j = matching(src, j + 1);
+      j++;
+    }
+    return j + 1;
+  }
+  return i;
+}
+
+/** Index of the bracket closing the one at `open`. */
+function matching(src: string, open: number): number {
+  const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
+  const stack: string[] = [];
+  for (let i = open; i < src.length; i++) {
+    const skipped = skipNonCode(src, i);
+    if (skipped !== i) {
+      i = skipped - 1;
+      continue;
+    }
+    const c = src[i];
+    if (pairs[c]) stack.push(pairs[c]);
+    else if (c === stack[stack.length - 1]) {
+      stack.pop();
+      if (stack.length === 0) return i;
+    }
+  }
+  return src.length - 1;
+}
+
+/** Literal title at i (string or template without expressions kept verbatim), or null. */
+function titleAt(src: string, i: number): string | null {
+  while (/\s/.test(src[i] ?? '')) i++;
+  const q = src[i];
+  if (q !== '"' && q !== "'" && q !== '`') return null;
+  return src.slice(i + 1, skipNonCode(src, i) - 1);
+}
+
+/** describe/it/test calls with a literal title, nested by position. */
+export function parseSpec(src: string): SpecEntry[] {
+  const calls: { start: number; end: number; name: string; modifier: string | null; title: string }[] = [];
+  for (let i = 0; i < src.length; i++) {
+    const skipped = skipNonCode(src, i);
+    if (skipped !== i) {
+      i = skipped - 1;
+      continue;
+    }
+    if (IDENT.test(src[i - 1] ?? '') || src[i - 1] === '.') continue;
+    const m = CALLEE.exec(src.slice(i, i + 8));
+    if (!m) continue;
+    let j = i + m[1].length;
+    let modifier: string | null = null;
+    // modifiers: .skip / .only / .each(table) / .skipIf(cond) …, possibly chained
+    while (src[j] === '.') {
+      const mod = /^\.([A-Za-z]+)/.exec(src.slice(j));
+      if (!mod) break;
+      modifier ??= mod[1];
+      j += mod[0].length;
+      if (src[j] === '(' && /^(each|skipIf|runIf|for)$/.test(mod[1])) j = matching(src, j) + 1;
+      else if (src[j] === '`' && mod[1] === 'each') j = skipNonCode(src, j);
+    }
+    if (src[j] !== '(') continue;
+    const title = titleAt(src, j + 1);
+    if (title === null) continue;
+    const end = matching(src, j);
+    calls.push({ start: i, end, name: m[1], modifier, title });
+    i = j;
+  }
+  return calls.map((c) => {
+    const parents = calls.filter((p) => p !== c && p.start < c.start && p.end >= c.end && (p.name === 'describe' || p.name === 'suite'));
+    return {
+      path: [...parents.map((p) => p.title), c.title],
+      kind: c.name === 'describe' || c.name === 'suite' ? 'describe' : 'test',
+      modifier: c.modifier,
+      body: src.slice(c.start, c.end + 1).replace(/\s+/g, ' '),
+      assertions: src
+        .slice(c.start, c.end + 1)
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => /\b(expect|assert)\b/.test(l)),
+    };
+  });
+}
+
+export interface SpecDiff {
+  file: string;
+  status: 'added' | 'deleted' | 'modified';
+  added: string[][];
+  removed: string[][];
+  renamed: { from: string[]; to: string[] }[];
+  changed: string[][];
+  /** per changed test (same order as changed): assertion lines only before / only after */
+  assertionChanges: { removed: string[]; added: string[] }[];
+  skipped: string[][];
+  unchanged: number;
+}
+
+const key = (p: string[]) => p.join(' › ');
+
+/** Diff of the tests (not describe blocks) of one file. */
+export function diffSpec(file: string, before: SpecEntry[] | null, after: SpecEntry[] | null): SpecDiff {
+  const tests = (s: SpecEntry[] | null) => new Map((s ?? []).filter((e) => e.kind === 'test').map((e) => [key(e.path), e]));
+  const a = tests(before);
+  const b = tests(after);
+  const removed = [...a.values()].filter((e) => !b.has(key(e.path)));
+  const added = [...b.values()].filter((e) => !a.has(key(e.path)));
+  const renamed: SpecDiff['renamed'] = [];
+  for (const r of removed.slice()) {
+    // the same body under another title (titles inside the body differ, so compare without the title literal)
+    const bare = (e: SpecEntry) => e.body.replace(e.path[e.path.length - 1], '');
+    const twin = added.find((n) => bare(n) === bare(r));
+    if (!twin) continue;
+    renamed.push({ from: r.path, to: twin.path });
+    removed.splice(removed.indexOf(r), 1);
+    added.splice(added.indexOf(twin), 1);
+  }
+  const both = [...b.values()].filter((e) => a.has(key(e.path)));
+  const skippedNow = (e: SpecEntry) => e.modifier !== null && /^(skip|todo|skipIf|runIf|fails)$/.test(e.modifier);
+  const changed = both.filter((e) => e.body !== a.get(key(e.path))!.body && !skippedNow(e));
+  const assertionChanges = changed.map((e) => {
+    const old = a.get(key(e.path))!.assertions;
+    return { removed: old.filter((l) => !e.assertions.includes(l)), added: e.assertions.filter((l) => !old.includes(l)) };
+  });
+  return {
+    file,
+    status: before === null ? 'added' : after === null ? 'deleted' : 'modified',
+    added: added.map((e) => e.path),
+    removed: removed.map((e) => e.path),
+    renamed,
+    changed: changed.map((e) => e.path),
+    assertionChanges,
+    skipped: both.filter((e) => skippedNow(e) && !skippedNow(a.get(key(e.path))!)).map((e) => e.path),
+    unchanged: both.filter((e) => e.body === a.get(key(e.path))!.body).length,
+  };
+}
+
+export const TEST_FILE = /(^|\/)(__tests__\/.*|[^/]*\.(test|spec))\.[cm]?[jt]sx?$/;
+
+const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+
+function show(cwd: string, ref: string, file: string): string | null {
+  try {
+    return execFileSync('git', ['show', `${ref}:${file}`], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
+/** Spec diffs of all test files changed between the merge base of base and head, and head. */
+export function specChanges(cwd: string, base: string, head: string): SpecDiff[] {
+  const mb = git(cwd, ['merge-base', base, head]).trim();
+  const files = git(cwd, ['diff', '--name-only', '--no-renames', `${mb}..${head}`]).split('\n').filter((f) => TEST_FILE.test(f));
+  return files.map((f) => {
+    const before = show(cwd, mb, f);
+    const after = show(cwd, head, f);
+    return diffSpec(f, before === null ? null : parseSpec(before), after === null ? null : parseSpec(after));
+  });
+}
+
+const item = (p: string[]) => `\`${key(p).replace(/`/g, "'")}\``;
+
+/** Markdown of the spec changes: per file, added/removed/renamed/changed/skipped tests. */
+export function specMarkdown(diffs: SpecDiff[], heading = '## Test specification changes'): string {
+  const relevant = diffs.filter((d) => d.added.length + d.removed.length + d.renamed.length + d.changed.length + d.skipped.length > 0);
+  const lines = [heading, ''];
+  if (relevant.length === 0) return [...lines, 'No test was added, removed, renamed or changed.', ''].join('\n');
+  const total = (k: 'added' | 'removed' | 'changed' | 'skipped') => relevant.reduce((s, d) => s + d[k].length, 0);
+  lines.push(
+    `${total('added')} added · ${total('removed')} removed · ${relevant.reduce((s, d) => s + d.renamed.length, 0)} renamed · ${total('changed')} changed · ${total('skipped')} newly skipped`,
+    '',
+  );
+  for (const d of relevant) {
+    lines.push(`### \`${d.file}\`${d.status === 'modified' ? '' : ` (${d.status === 'added' ? 'new file' : 'file deleted'})`}`, '');
+    for (const p of d.added) lines.push(`- ➕ ${item(p)}`);
+    for (const p of d.removed) lines.push(`- ➖ ${item(p)}`);
+    for (const r of d.renamed) lines.push(`- 🔁 ${item(r.from)} → ${item(r.to)}`);
+    d.changed.forEach((p, i) => {
+      lines.push(`- ✏️ ${item(p)}`);
+      const { removed, added } = d.assertionChanges[i] ?? { removed: [], added: [] };
+      const shown = [...removed.slice(0, 4).map((l) => `- ${l}`), ...added.slice(0, 4).map((l) => `+ ${l}`)];
+      if (shown.length) lines.push('', '  ```diff', ...shown.map((l) => `  ${l}`), '  ```', '');
+    });
+    for (const p of d.skipped) lines.push(`- ⏸️ ${item(p)}`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
