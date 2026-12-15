@@ -139,7 +139,7 @@ export type Direction = 'softened' | 'tightened' | 'value' | 'setup';
 
 export interface LintFinding {
   path: string[];
-  rule: 'generic-title' | 'duplicate-title' | 'no-assertion' | 'title-says-rejects';
+  rule: 'generic-title' | 'duplicate-title' | 'no-assertion' | 'title-says-rejects' | 'tautology' | 'mock-only' | 'snapshot-only' | 'swallowed' | 'conditional';
   message: string;
 }
 
@@ -151,22 +151,45 @@ export function direction(removed: string[], added: string[]): Direction {
   return 'value';
 }
 
-const GENERIC = /^(?:(?:it |should |test(?:s|uje)? ?)?(?:works?|funguje|správně|spravne|ok|basic|základní|zakladni|happy path|default|výchozí|vychozi|test|todo|wip|case|případ|pripad)\s*\d*|\d+|[\W_]*)$/i;
-const NEGATIVE = /\b(?:throws?|rejects?|fails?|errors?|refuses?|vyhodí|vyhodi|odmítne|odmitne|odmítá|odmita|selže|selze|chyb[aěuy]|nepřijme|neprijme|nesmí|nesmi|zakáže|zakaze)\b/i;
+const GENERIC = /^(?:(?:it |should |test(?:s|uje)? ?)?(?:works?|funguje|správně|spravne|ok|basic|základní|zakladni|happy path|test|todo|wip|case|případ|pripad)\s*\d*|\d+|[\W_]*)$/i;
+const NEGATIVE = /\b(?:throws?|rejects?|vyhodí|vyhodi|odmítne|odmitne|odmítá|odmita|nepřijme|neprijme|zamítne|zamitne)\b/i;
 const NEGATIVE_CHECK = /toThrow|validat|toContain|toMatch|rejects|\.not\.|toBe\(false\)|toBeFalsy|toBeNull|toBeUndefined|toHaveLength\(0\)|error|Error|warning|varov|invalid|false|null/;
 const HAS_ASSERTION = /\b(?:expect|assert)\w*\s*[.(]|\b(?:check|verify|should)[A-Z]\w*\s*\(|\bt\.(?:is|deepEqual|throws)/;
+
+const TAUTOLOGY = /expect\((true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*")\)\.(?:toBe|toEqual|toStrictEqual)\(\1\)/;
+const SAME_SIDES = /expect\(([\w$.]+)\)\.(?:toBe|toEqual|toStrictEqual)\(\1\)/;
+const MOCK_CALL = /\.(?:not\.)?(?:toHaveBeenCalled\w*|toBeCalled\w*|toHaveBeenLastCalledWith|toHaveBeenNthCalledWith|toHaveReturned\w*)\(/;
+const SNAPSHOT = /\.toMatch(?:Inline|File)?Snapshot\(/;
+
+/** A new or changed test that cannot fail for the reason its title claims: nothing earlier to compare it with. */
+function weakTest(e: SpecEntry): LintFinding[] {
+  const out: LintFinding[] = [];
+  const a = e.assertions;
+  if (a.some((x) => TAUTOLOGY.test(x) || SAME_SIDES.test(x))) out.push({ path: e.path, rule: 'tautology', message: 'an assertion compares a value with itself – it cannot fail' });
+  if (a.length > 0 && a.every((x) => MOCK_CALL.test(x)))
+    out.push({ path: e.path, rule: 'mock-only', message: 'only checks that mocks were called, not what the code produced' });
+  if (a.length > 0 && a.every((x) => SNAPSHOT.test(x)))
+    out.push({ path: e.path, rule: 'snapshot-only', message: 'only snapshots: it accepts whatever was recorded – assert the values that matter' });
+  const tc = /\btry\s*\{([\s\S]*?)\}\s*catch\s*(?:\([^)]*\))?\s*\{([\s\S]*?)\}/.exec(e.body);
+  if (tc && /\b(?:expect|assert)\b/.test(tc[1]) && !/\b(?:throw|expect|assert|fail)\b/.test(tc[2]) && !/expect\.(?:assertions|hasAssertions)/.test(e.body))
+    out.push({ path: e.path, rule: 'swallowed', message: 'an assertion inside try/catch whose catch neither rethrows nor asserts – a failure is swallowed' });
+  if (/\bif\s*\([^)]*\)\s*\{?[^{}]*\b(?:expect|assert)\b/.test(e.body) && !/\bit\.each|test\.each/.test(e.body))
+    out.push({ path: e.path, rule: 'conditional', message: 'an assertion under if: when the condition is false nothing is checked' });
+  return out;
+}
 
 function lintEntry(e: SpecEntry, dupes: Set<string>): LintFinding[] {
   const out: LintFinding[] = [];
   const title = e.path[e.path.length - 1].trim();
   const templated = e.modifier === 'each' || e.modifier === 'for' || /%[sdifjoO#%]|\$\w/.test(title);
-  if (!templated && (GENERIC.test(title) || title.split(/\s+/).length < 2))
+  if (!templated && GENERIC.test(title))
     out.push({ path: e.path, rule: 'generic-title', message: 'title does not say what behaviour is expected – write it as a sentence about the outcome' });
   if (dupes.has(key(e.path))) out.push({ path: e.path, rule: 'duplicate-title', message: 'another test in this file has the same full name' });
   if (e.modifier !== 'todo' && !HAS_ASSERTION.test(e.body))
     out.push({ path: e.path, rule: 'no-assertion', message: 'no expect/assert: the test passes whatever the code does' });
   else if (NEGATIVE.test(title) && e.assertions.length > 0 && !e.assertions.some((a) => NEGATIVE_CHECK.test(a)))
     out.push({ path: e.path, rule: 'title-says-rejects', message: 'title promises a rejection or error, but no assertion checks one' });
+  out.push(...weakTest(e));
   return out;
 }
 

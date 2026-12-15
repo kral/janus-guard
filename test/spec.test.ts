@@ -149,3 +149,27 @@ test('report: softened change without Test-Changed is an error, lint findings ar
   const ok = report({ specs, checks: [], declarations: ['Test-Changed: p.test.ts – cena s DPH – výpočet se přesunul do modulu vat, tady jen kontrola volání'], files: [] });
   assert.equal(ok.errors, 0);
 });
+
+test('lint: weak new tests – tautology, mock only, snapshot only, swallowed, conditional', () => {
+  const neu = `describe('výpočet', () => {
+  it('vrátí součet', () => { expect(1).toBe(1); });
+  it('zavolá uložení', () => { run(); expect(save).toHaveBeenCalled(); expect(log).toHaveBeenCalledWith('ok'); });
+  it('vykreslí kartu', () => { expect(render(c)).toMatchSnapshot(); });
+  it('odmítne zápis bez autora', () => {
+    try { write({}); expect(true).toBe(false); } catch (e) { console.log(e); }
+  });
+  it('přepočte body', () => {
+    const r = calc(v);
+    if (r.ok) { expect(r.points).toBe(30); }
+  });
+  it('vrátí body za výkon 09543', () => { expect(points('09543')).toBe(30); });
+});`;
+  const d = diffSpec('w.test.ts', parseSpec(''), parseSpec(neu));
+  const rules = (t: string) => d.lint.filter((f) => f.path[1] === t).map((f) => f.rule).sort();
+  assert.deepEqual(rules('vrátí součet'), ['tautology']);
+  assert.deepEqual(rules('zavolá uložení'), ['mock-only']);
+  assert.deepEqual(rules('vykreslí kartu'), ['snapshot-only']);
+  assert.deepEqual(rules('odmítne zápis bez autora'), ['swallowed']);
+  assert.deepEqual(rules('přepočte body'), ['conditional']);
+  assert.deepEqual(rules('vrátí body za výkon 09543'), []);
+});

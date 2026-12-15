@@ -347,7 +347,18 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
           // a function that no longer exists in the new file was removed or renamed, not left untested
           const headSource = readFileSync(join(head, rel), 'utf8');
           const fns = [...c.fns].filter((f) => !now?.fns.has(f) && new RegExp(`\\b${f.replace(/[$]/g, '\\$')}\\b`).test(headSource) && !bodyRan(headSource, f, now));
-          if (fns.length) lost.push(`${rel} functions ${fns.join(', ')}`);
+          const left: string[] = [];
+          for (const f of fns) {
+            if (definesFunction(headSource, f)) {
+              left.push(f);
+              continue;
+            }
+            // only imported or re-exported here now: the function moved; follow it to where it is defined
+            const homes = definitionsOf(head, f).filter((p) => p !== rel);
+            const ran = homes.some((p) => after.get(p)?.fns.has(f) || bodyRan(readFileSync(join(head, p), 'utf8'), f, after.get(p)));
+            if (homes.length === 0 || !ran) left.push(homes.length ? `${f} (moved to ${homes.join(', ')})` : f);
+          }
+          if (left.length) lost.push(`${rel} functions ${left.join(', ')}`);
         }
       }
       checks.push(
@@ -368,6 +379,25 @@ function coverageLost(root: string, baseSha: string, o: VerifyOptions, oldFiles:
  * is often anonymous to Istanbul), so before reporting a function as no longer exercised, look at its body in the
  * new file: any executed byte from the declaration to the next top-level line means it still runs.
  */
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Does the source define function `name` (declaration, arrow or function expression, method)? */
+export function definesFunction(source: string, name: string): boolean {
+  const n = escapeRe(name);
+  return new RegExp(`\\bfunction\\s*\\*?\\s*${n}\\s*[(<]|\\b(?:const|let|var)\\s+${n}\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:function\\b|\\(|[A-Za-z_$][\\w$]*\\s*=>)|^\\s*(?:(?:public|private|protected|static|async|get|set)\\s+)*${n}\\s*\\([^)]*\\)\\s*(?::[^{]+)?\\{`, 'm').test(source);
+}
+
+/** Product files of the worktree that define function `name` (git grep, then confirmed by definesFunction). */
+function definitionsOf(cwd: string, name: string): string[] {
+  let hits: string[] = [];
+  try {
+    hits = git(cwd, ['grep', '-l', '-w', '-F', name, '--', '*.ts', '*.tsx', '*.js', '*.mjs', '*.cjs', '*.jsx']).split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+  return hits.filter((p) => !isTestFile(p) && definesFunction(readFileSync(join(cwd, p), 'utf8'), name));
+}
+
 export function bodyRan(source: string, name: string, now: Cov | undefined): boolean {
   if (!now) return false;
   const esc = name.replace(/[$]/g, '\\$');

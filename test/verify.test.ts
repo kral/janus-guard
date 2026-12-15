@@ -108,3 +108,39 @@ test('coverage: a removed test whose code no other test runs is lost coverage, a
     rmSync(r.dir, { recursive: true, force: true });
   }
 });
+
+test('definesFunction: declarations, arrows, methods – not imports or calls', async () => {
+  const { definesFunction } = await import('../src/verify.ts');
+  assert.ok(definesFunction('export function decodeText(bytes: Uint8Array) {}', 'decodeText'));
+  assert.ok(definesFunction('export const csvCells = (line: string) => line.split(",");', 'csvCells'));
+  assert.ok(definesFunction('const ok = async function () {};', 'ok'));
+  assert.ok(definesFunction('class A {\n  static parse(x: string): number {\n    return 1;\n  }\n}', 'parse'));
+  assert.ok(!definesFunction("import { decodeText } from './text-frame.ts';\nconst t = decodeText(b);", 'decodeText'));
+  assert.ok(!definesFunction("export { csvCells } from './text-frame.ts';", 'csvCells'));
+});
+
+test('coverage: a function moved to another file and still exercised there is not lost; one left unexercised is', () => {
+  const r = repo();
+  try {
+    const engine = "export function decode(s) {\n  return s.trim().toUpperCase();\n}\nexport const read = (s) => decode(s);\n";
+    r.write('src/engine.mjs', engine);
+    r.write('src/engine.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { decode } from './engine.mjs';\ntest('decode', () => assert.equal(decode(' a '), 'A'));\n");
+    r.commit('engine');
+    const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim();
+    // decode moves to frame.mjs; the test changes its import; engine.mjs imports it
+    r.write('src/frame.mjs', "export function decode(s) {\n  return s.trim().toUpperCase();\n}\n");
+    r.write('src/engine.mjs', "import { decode } from './frame.mjs';\nexport { decode };\nexport const read = (s) => decode(s);\n");
+    r.write('src/engine.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { decode } from './frame.mjs';\ntest('decode', () => assert.equal(decode(' a '), 'A'));\n");
+    r.commit('move decode');
+    let checks = verify({ cwd: r.dir, base, head: 'HEAD', pkg: '.', testCmd: CMD, timeoutS: 60, coverage: true });
+    assert.equal(checks.find((c) => c.kind === 'coverage-lost')!.verdict, 'ok', checks.map((c) => c.message).join('\n'));
+    // now the test stops calling it: moved and unexercised
+    const mid = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).trim();
+    r.write('src/engine.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('nothing', () => assert.ok(true));\n");
+    r.commit('drop');
+    checks = verify({ cwd: r.dir, base: mid, head: 'HEAD', pkg: '.', testCmd: CMD, timeoutS: 60, coverage: true });
+    assert.equal(checks.find((c) => c.kind === 'coverage-lost')?.verdict, 'error');
+  } finally {
+    rmSync(r.dir, { recursive: true, force: true });
+  }
+});
