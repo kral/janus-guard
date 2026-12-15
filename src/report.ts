@@ -105,6 +105,25 @@ export function assess(input: ReportInput): { rows: Row[]; missing: { level: Lev
 
   rows.push({ signal: 'Tests added / renamed', level: 'ok', result: `${sum('added')} / ${renamed}` });
 
+  const softened = input.specs.flatMap((d) => d.changed.filter((_, i) => d.assertionChanges[i]?.direction === 'softened').map((p) => `\`${d.file}\` › ${p.join(' › ')}`));
+  if (changed) {
+    const dirs = input.specs.flatMap((d) => d.assertionChanges.map((c) => c.direction));
+    const n = (k: string) => dirs.filter((x) => x === k).length;
+    rows.push({
+      signal: 'How changed tests moved',
+      level: softened.length ? (reasons.changed ? 'warn' : 'error') : 'ok',
+      result: `🔻 ${n('softened')} softened · 🔺 ${n('tightened')} tightened · 🔄 ${n('value')} value · ${n('setup')} setup only`,
+    });
+  }
+  for (const t of softened)
+    missing.push({ level: reasons.changed ? 'warn' : 'error', text: `${t}: assertions softened (a stronger check replaced by a weaker one or dropped)${reasons.changed ? ' – check the stated reason covers it' : ` – restore it or explain with \`${TRAILERS.testChanged}:\``}` });
+
+  const lint = input.specs.flatMap((d) => d.lint.map((f) => ({ ...f, file: d.file })));
+  if (lint.length) {
+    rows.push({ signal: 'Test names and assertions', level: 'warn', result: `${lint.length} finding(s) on touched tests` });
+    for (const f of lint) missing.push({ level: 'warn', text: `\`${f.file}\` › ${f.path.join(' › ')}: ${f.message}` });
+  }
+
   const code = input.files.filter((f) => SOURCE.test(f) && !TEST_FILE.test(f) && !NOT_CODE.test(f));
   const testsTouched = input.files.some((f) => TEST_FILE.test(f));
   if (code.length && !testsTouched) {
@@ -117,6 +136,11 @@ export function assess(input: ReportInput): { rows: Row[]; missing: { level: Lev
 }
 
 export function reportMarkdown(input: ReportInput): string {
+  return report(input).markdown;
+}
+
+/** Markdown card and the number of ❌ items (for --strict). */
+export function report(input: ReportInput): { markdown: string; errors: number } {
   const { rows, missing, reasons } = assess(input);
   const errors = missing.filter((m) => m.level === 'error').length;
   const warns = missing.filter((m) => m.level === 'warn').length;
@@ -126,7 +150,7 @@ export function reportMarkdown(input: ReportInput): string {
     reasons.removed && `> **${TRAILERS.testRemoved}:** ${reasons.removed}`,
     reasons.disabled && `> **${TRAILERS.testDisabled}:** ${reasons.disabled}`,
   ].filter(Boolean) as string[];
-  return [
+  const markdown = [
     '## Change quality (janus-guard)',
     '',
     `**${verdict}**`,
@@ -141,6 +165,7 @@ export function reportMarkdown(input: ReportInput): string {
     '<sub>Green verify means the tested behaviour was not lost and new tests pin the change – not that the code does what was asked.</sub>',
     '',
   ].join('\n');
+  return { markdown, errors };
 }
 
 function arg(argv: string[], name: string): string | null {
@@ -148,7 +173,7 @@ function arg(argv: string[], name: string): string | null {
   return i >= 0 ? argv[i + 1] ?? null : null;
 }
 
-export function runReport(argv: string[], cwd = process.cwd()): string {
+export function runReport(argv: string[], cwd = process.cwd()): { markdown: string; errors: number } {
   const base = arg(argv, '--base') ?? 'origin/main';
   const head = arg(argv, '--head') ?? 'HEAD';
   const verifyPath = arg(argv, '--verify');
@@ -165,5 +190,5 @@ export function runReport(argv: string[], cwd = process.cwd()): string {
   const declarations = [...commitMessages({ cwd, base, head }), ...(body ? [body] : [])];
   const mb = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const files = execFileSync('git', ['diff', '--name-only', `${mb}..${head}`], { cwd, encoding: 'utf8' }).split('\n').filter(Boolean);
-  return reportMarkdown({ specs: specChanges(cwd, base, head), checks, declarations, files });
+  return report({ specs: specChanges(cwd, base, head), checks, declarations, files });
 }

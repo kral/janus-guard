@@ -2,7 +2,7 @@
 // janus-guard check: explain or fix weakened safety nets in a change.
 //
 //   janus-guard spec   [--base <ref>] [--head <ref>]   describe/it changes as Markdown (for reviewers and agents)
-//   janus-guard report [--base <ref>] [--head <ref>] [--verify <verify.json>] [--pr-body-file <file>]
+//   janus-guard report [--base <ref>] [--head <ref>] [--verify <verify.json>] [--pr-body-file <file>] [--strict]
 //                      one change-quality card: verify evidence, spec changes, stated reasons, what is missing
 //
 //   janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>]
@@ -107,7 +107,8 @@ export function run(argv: string[], cwd = process.cwd()): { code: number; output
       const base = get('--base', refExists('origin/main', cwd) ? 'origin/main' : 'main');
       const head = get('--head', 'HEAD');
       if (argv[0] === 'spec') return { code: 0, output: specMarkdown(specChanges(cwd, base, head)) };
-      return { code: 0, output: runReport([...argv.slice(1), '--base', base, '--head', head], cwd) };
+      const r = runReport([...argv.slice(1), '--base', base, '--head', head], cwd);
+      return { code: argv.includes('--strict') && r.errors > 0 ? 1 : 0, output: r.markdown };
     } catch (e) {
       return { code: 2, output: (e as Error).message };
     }

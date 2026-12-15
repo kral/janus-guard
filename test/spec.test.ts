@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertionsIn, diffSpec, parseSpec, specMarkdown } from '../src/spec.ts';
-import { assess, reportMarkdown } from '../src/report.ts';
+import { assertionsIn, diffSpec, direction, parseSpec, specMarkdown } from '../src/spec.ts';
+import { assess, report, reportMarkdown } from '../src/report.ts';
 import type { Check } from '../src/verify.ts';
 
 const before = `import { it, describe, expect } from 'vitest';
@@ -52,7 +52,7 @@ test('diffSpec: added, removed, renamed, changed with assertions, skipped', () =
   assert.deepEqual(d.removed, [['price', 'goes away']]);
   assert.deepEqual(d.renamed, [{ from: ['price', 'old name'], to: ['price', 'new name'] }]);
   assert.deepEqual(d.changed, [['price', 'adds VAT']]);
-  assert.deepEqual(d.assertionChanges, [{ removed: ['expect(price(100)).toBe(121);'], added: ['expect(price(100)).toBe(115);'] }]);
+  assert.deepEqual(d.assertionChanges, [{ removed: ['expect(price(100)).toBe(121);'], added: ['expect(price(100)).toBe(115);'], direction: 'value' }]);
   assert.deepEqual(d.skipped, [['top level']]);
   const md = specMarkdown([d]);
   assert.match(md, /1 added · 1 removed · 1 renamed · 1 changed · 1 newly skipped/);
@@ -105,4 +105,47 @@ test('assertionsIn: whole multi-line statements, formatting-insensitive', () => 
   const a = assertionsIn(`expect(r.provenance).toEqual({\n  mapping: 'a@1',\n  fields: { x: 1 },\n});\nexpect(list).toEqual([\n  A,\n]);`);
   assert.deepEqual(a, ["expect(r.provenance).toEqual({ mapping: 'a@1', fields: { x: 1 } });", 'expect(list).toEqual([A]);']);
   assert.deepEqual(assertionsIn('expect(list).toEqual([A]);'), ['expect(list).toEqual([A]);']);
+});
+
+test('direction: softened, tightened, value, setup', () => {
+  assert.equal(direction(['expect(a).toEqual({ x: 1 });'], ['expect(a).toBeDefined();']), 'softened');
+  assert.equal(direction(['expect(a).toBeDefined();'], ['expect(a).toEqual({ x: 1 });']), 'tightened');
+  assert.equal(direction([], ['expect(b).toBe(2);']), 'tightened');
+  assert.equal(direction(['expect(a).toBe(1);'], ['expect(a).toBe(2);']), 'value');
+  assert.equal(direction([], []), 'setup');
+});
+
+test('lint: only touched tests, generic titles, duplicates, no assertion, rejection not checked', () => {
+  const old = `it('legacy works', () => {});\n`;
+  const neu = `${old}it('funguje', () => { expect(x).toBe(1); });
+describe('dávka', () => {
+  it('odmítne doklad bez IČP', () => { expect(check(d).ok).toBe(true); });
+  it('spočítá body za výkon', () => { run(); });
+  it('spočítá body za výkon', () => { expect(body(v)).toBe(30); });
+  it('odmítne prázdný doklad', () => { expect(() => validate({})).toThrow(); });
+});`;
+  const d = diffSpec('d.test.ts', parseSpec(old), parseSpec(neu));
+  const found = d.lint.map((f) => `${f.path.join(' > ')}: ${f.rule}`);
+  assert.deepEqual(found.sort(), [
+    'dávka > odmítne doklad bez IČP: title-says-rejects',
+    'dávka > spočítá body za výkon: duplicate-title',
+    'dávka > spočítá body za výkon: duplicate-title',
+    'dávka > spočítá body za výkon: no-assertion',
+    'funguje: generic-title',
+  ].sort());
+  assert.ok(!found.some((f) => f.startsWith('legacy')), 'untouched older test is not linted');
+  assert.match(specMarkdown([d]), /🔎 `funguje`: title does not say/);
+});
+
+test('report: softened change without Test-Changed is an error, lint findings are warnings', () => {
+  const old = `it('vrátí cenu s DPH', () => { expect(price(100)).toEqual({ net: 100, vat: 21 }); });\n`;
+  const neu = `it('vrátí cenu s DPH', () => { expect(price(100)).toBeDefined(); });\nit('funguje', () => { expect(1).toBe(1); });\n`;
+  const specs = [diffSpec('p.test.ts', parseSpec(old), parseSpec(neu))];
+  const r = report({ specs, checks: [], declarations: [], files: ['src/p.ts', 'p.test.ts'] });
+  assert.equal(r.errors, 1);
+  assert.match(r.markdown, /🔻 1 softened/);
+  assert.match(r.markdown, /assertions softened/);
+  assert.match(r.markdown, /title does not say/);
+  const ok = report({ specs, checks: [], declarations: ['Test-Changed: p.test.ts – cena s DPH – výpočet se přesunul do modulu vat, tady jen kontrola volání'], files: [] });
+  assert.equal(ok.errors, 0);
 });

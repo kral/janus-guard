@@ -4,6 +4,7 @@
 //
 //   janus-guard spec [--base <ref>] [--head <ref>]      (Markdown on stdout)
 import { execFileSync } from 'node:child_process';
+import { strength, strengthLoss } from './weakening.ts';
 
 export interface SpecEntry {
   /** describe chain plus own title */
@@ -132,6 +133,43 @@ export function parseSpec(src: string): SpecEntry[] {
   });
 }
 
+/** softened: an assertion class lost; tightened: stronger or more assertions; value: same strength, other expected
+ *  values; setup: assertions unchanged, only the arrangement around them */
+export type Direction = 'softened' | 'tightened' | 'value' | 'setup';
+
+export interface LintFinding {
+  path: string[];
+  rule: 'generic-title' | 'duplicate-title' | 'no-assertion' | 'title-says-rejects';
+  message: string;
+}
+
+export function direction(removed: string[], added: string[]): Direction {
+  if (removed.length === 0 && added.length === 0) return 'setup';
+  if (strengthLoss(removed, added) > 0) return 'softened';
+  const sum = (ls: string[]) => ls.reduce((t, l) => t + (strength(l) ?? 0), 0);
+  if (added.length > removed.length || sum(added) > sum(removed)) return 'tightened';
+  return 'value';
+}
+
+const GENERIC = /^(?:(?:it |should |test(?:s|uje)? ?)?(?:works?|funguje|správně|spravne|ok|basic|základní|zakladni|happy path|default|výchozí|vychozi|test|todo|wip|case|případ|pripad)\s*\d*|\d+|[\W_]*)$/i;
+const NEGATIVE = /\b(?:throws?|rejects?|fails?|errors?|refuses?|vyhodí|vyhodi|odmítne|odmitne|odmítá|odmita|selže|selze|chyb[aěuy]|nepřijme|neprijme|nesmí|nesmi|zakáže|zakaze)\b/i;
+const NEGATIVE_CHECK = /toThrow|validat|toContain|toMatch|rejects|\.not\.|toBe\(false\)|toBeFalsy|toBeNull|toBeUndefined|toHaveLength\(0\)|error|Error|warning|varov|invalid|false|null/;
+const HAS_ASSERTION = /\b(?:expect|assert)\w*\s*[.(]|\b(?:check|verify|should)[A-Z]\w*\s*\(|\bt\.(?:is|deepEqual|throws)/;
+
+function lintEntry(e: SpecEntry, dupes: Set<string>): LintFinding[] {
+  const out: LintFinding[] = [];
+  const title = e.path[e.path.length - 1].trim();
+  const templated = e.modifier === 'each' || e.modifier === 'for' || /%[sdifjoO#%]|\$\w/.test(title);
+  if (!templated && (GENERIC.test(title) || title.split(/\s+/).length < 2))
+    out.push({ path: e.path, rule: 'generic-title', message: 'title does not say what behaviour is expected – write it as a sentence about the outcome' });
+  if (dupes.has(key(e.path))) out.push({ path: e.path, rule: 'duplicate-title', message: 'another test in this file has the same full name' });
+  if (e.modifier !== 'todo' && !HAS_ASSERTION.test(e.body))
+    out.push({ path: e.path, rule: 'no-assertion', message: 'no expect/assert: the test passes whatever the code does' });
+  else if (NEGATIVE.test(title) && e.assertions.length > 0 && !e.assertions.some((a) => NEGATIVE_CHECK.test(a)))
+    out.push({ path: e.path, rule: 'title-says-rejects', message: 'title promises a rejection or error, but no assertion checks one' });
+  return out;
+}
+
 export interface SpecDiff {
   file: string;
   status: 'added' | 'deleted' | 'modified';
@@ -139,8 +177,10 @@ export interface SpecDiff {
   removed: string[][];
   renamed: { from: string[]; to: string[] }[];
   changed: string[][];
-  /** per changed test (same order as changed): assertion lines only before / only after */
-  assertionChanges: { removed: string[]; added: string[] }[];
+  /** per changed test (same order as changed): assertion statements only before / only after, and the direction */
+  assertionChanges: { removed: string[]; added: string[]; direction: Direction }[];
+  /** findings on tests this change adds, renames or changes (older tests are left alone: a ratchet without a baseline) */
+  lint: LintFinding[];
   skipped: string[][];
   unchanged: number;
 }
@@ -169,8 +209,15 @@ export function diffSpec(file: string, before: SpecEntry[] | null, after: SpecEn
   const changed = both.filter((e) => e.body !== a.get(key(e.path))!.body && !skippedNow(e));
   const assertionChanges = changed.map((e) => {
     const old = a.get(key(e.path))!.assertions;
-    return { removed: old.filter((l) => !e.assertions.includes(l)), added: e.assertions.filter((l) => !old.includes(l)) };
+    const removedA = old.filter((l) => !e.assertions.includes(l));
+    const addedA = e.assertions.filter((l) => !old.includes(l));
+    return { removed: removedA, added: addedA, direction: direction(removedA, addedA) };
   });
+  const seen = new Map<string, number>();
+  for (const e of (after ?? []).filter((x) => x.kind === 'test')) seen.set(key(e.path), (seen.get(key(e.path)) ?? 0) + 1);
+  const dupes = new Set([...seen].filter(([, n]) => n > 1).map(([k]) => k));
+  const touched = new Set([...added, ...changed].map((e) => key(e.path)).concat(renamed.map((r) => key(r.to))));
+  const lint = (after ?? []).filter((x) => x.kind === 'test').filter((e) => touched.has(key(e.path)) || dupes.has(key(e.path))).flatMap((e) => lintEntry(e, dupes));
   return {
     file,
     status: before === null ? 'added' : after === null ? 'deleted' : 'modified',
@@ -179,6 +226,7 @@ export function diffSpec(file: string, before: SpecEntry[] | null, after: SpecEn
     renamed,
     changed: changed.map((e) => e.path),
     assertionChanges,
+    lint,
     skipped: both.filter((e) => skippedNow(e) && !skippedNow(a.get(key(e.path))!)).map((e) => e.path),
     unchanged: both.filter((e) => e.body === a.get(key(e.path))!.body).length,
   };
@@ -207,11 +255,18 @@ export function specChanges(cwd: string, base: string, head: string): SpecDiff[]
   });
 }
 
+export const DIRECTION_LABEL: Record<Direction, string> = {
+  softened: '🔻 softened',
+  tightened: '🔺 tightened',
+  value: '🔄 expected value changed',
+  setup: 'setup only',
+};
+
 const item = (p: string[]) => `\`${key(p).replace(/`/g, "'")}\``;
 
 /** Markdown of the spec changes: per file, added/removed/renamed/changed/skipped tests. */
 export function specMarkdown(diffs: SpecDiff[], heading = '## Test specification changes'): string {
-  const relevant = diffs.filter((d) => d.added.length + d.removed.length + d.renamed.length + d.changed.length + d.skipped.length > 0);
+  const relevant = diffs.filter((d) => d.added.length + d.removed.length + d.renamed.length + d.changed.length + d.skipped.length + d.lint.length > 0);
   const lines = [heading, ''];
   if (relevant.length === 0) return [...lines, 'No test was added, removed, renamed or changed.', ''].join('\n');
   const total = (k: 'added' | 'removed' | 'changed' | 'skipped') => relevant.reduce((s, d) => s + d[k].length, 0);
@@ -225,13 +280,14 @@ export function specMarkdown(diffs: SpecDiff[], heading = '## Test specification
     for (const p of d.removed) lines.push(`- ➖ ${item(p)}`);
     for (const r of d.renamed) lines.push(`- 🔁 ${item(r.from)} → ${item(r.to)}`);
     d.changed.forEach((p, i) => {
-      lines.push(`- ✏️ ${item(p)}`);
-      const { removed, added } = d.assertionChanges[i] ?? { removed: [], added: [] };
+      const { removed, added, direction: dir } = d.assertionChanges[i] ?? { removed: [], added: [], direction: 'setup' as Direction };
+      lines.push(`- ✏️ ${item(p)} – ${DIRECTION_LABEL[dir]}`);
       const cut = (l: string) => (l.length > 160 ? `${l.slice(0, 157)}…` : l);
       const shown = [...removed.slice(0, 4).map((l) => `- ${cut(l)}`), ...added.slice(0, 4).map((l) => `+ ${cut(l)}`)];
       if (shown.length) lines.push('', '  ```diff', ...shown.map((l) => `  ${l}`), '  ```', '');
     });
     for (const p of d.skipped) lines.push(`- ⏸️ ${item(p)}`);
+    for (const f of d.lint) lines.push(`- 🔎 ${item(f.path)}: ${f.message}`);
     lines.push('');
   }
   return lines.join('\n');
