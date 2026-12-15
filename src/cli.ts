@@ -3,6 +3,7 @@
 //
 //   janus-guard spec   [--base <ref>] [--head <ref>]   describe/it changes as Markdown (for reviewers and agents)
 //   janus-guard report [--base <ref>] [--head <ref>] [--verify <verify.json>] [--pr-body-file <file>] [--strict]
+//                      [--mutation <stryker mutation.json> [--mutation-min <percent>]]
 //                      one change-quality card: verify evidence, spec changes, stated reasons, what is missing
 //
 //   janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>]

@@ -17,7 +17,49 @@ export interface ReportInput {
   declarations: string[];
   /** changed files of the PR (all, not only tests) */
   files: string[];
+  /** changed lines of test configuration files (vitest/jest/playwright/stryker config, test setup), per file */
+  configChanges?: { file: string; lines: string[] }[];
+  /** mutation testing of the changed source files (Stryker JSON report), when it ran */
+  mutation?: MutationInput | null;
 }
+
+export interface MutationInput {
+  /** per changed source file: score and the mutants that survived on lines this change touched */
+  files: { file: string; score: number | null; killed: number; missed: number; survivedOnChanged: { line: number; mutator: string; replacement: string }[] }[];
+  min: number | null;
+}
+
+interface StrykerMutant {
+  status: string;
+  mutatorName: string;
+  replacement?: string;
+  location: { start: { line: number } };
+}
+
+/** Score per changed file and the surviving mutants on changed lines, from a Stryker mutation.json. Pure. */
+export function mutationOf(report: { files: Record<string, { mutants: StrykerMutant[] }> }, changedLines: Map<string, Set<number>>, min: number | null): MutationInput {
+  const files = [...changedLines.keys()]
+    .filter((f) => report.files[f])
+    .map((file) => {
+      const mutants = report.files[file].mutants;
+      const killed = mutants.filter((m) => m.status === 'Killed' || m.status === 'Timeout').length;
+      const missedM = mutants.filter((m) => m.status === 'Survived' || m.status === 'NoCoverage');
+      const lines = changedLines.get(file)!;
+      return {
+        file,
+        killed,
+        missed: missedM.length,
+        score: killed + missedM.length ? Math.round((killed / (killed + missedM.length)) * 1000) / 10 : null,
+        survivedOnChanged: missedM
+          .filter((m) => lines.has(m.location.start.line))
+          .map((m) => ({ line: m.location.start.line, mutator: m.mutatorName, replacement: (m.replacement ?? '').replace(/\s+/g, ' ').slice(0, 60) })),
+      };
+    });
+  return { files, min };
+}
+
+/** Files that decide which tests run and how strictly: a change here can switch tests off without touching them. */
+export const TEST_CONFIG = /(^|\/)((vitest|vite|jest|playwright|stryker|karma|mocha|ava|c8|nyc)\.(config|workspace)[^/]*|\.mocharc[^/]*|\.nycrc[^/]*|\.c8rc[^/]*|[^/]*setup[^/]*\.(test|spec)?\.?[cm]?[jt]s|vitest\.setup[^/]*)$/i;
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const NOT_CODE = /(^|\/)(docs?|\.github|scripts?|tools?)\/|\.config\.[cm]?[jt]s$|\.d\.ts$|(^|\/)(e2e|fixtures?|__fixtures__|__mocks__)\//;
@@ -130,6 +172,26 @@ export function assess(input: ReportInput): { rows: Row[]; missing: { level: Lev
     rows.push({ signal: 'Code without test change', level: 'warn', result: `${code.length} file(s)` });
     missing.push({ level: 'warn', text: `code changed (${code.slice(0, 5).map((f) => `\`${f}\``).join(', ')}${code.length > 5 ? ' …' : ''}) but no test did – add a test that pins the change, or say why none is needed` });
   }
+  const mut = input.mutation;
+  if (mut && mut.files.length) {
+    const low = mut.files.filter((f) => mut.min !== null && f.score !== null && f.score < mut.min);
+    const onChanged = mut.files.reduce((t, f) => t + f.survivedOnChanged.length, 0);
+    rows.push({
+      signal: 'Mutation testing of changed code',
+      level: low.length ? 'error' : onChanged ? 'warn' : 'ok',
+      result: `${mut.files.map((f) => `${f.file.split('/').pop()} ${f.score ?? '–'} %`).join(' · ')}${mut.min !== null ? ` (min ${mut.min} %)` : ''} · ${onChanged} survived on changed lines`,
+    });
+    for (const f of low) missing.push({ level: 'error', text: `\`${f.file}\`: mutation score ${f.score} % < ${mut.min} % – ${f.missed} code changes no test notices; add tests that check the results` });
+    for (const f of mut.files)
+      for (const m of f.survivedOnChanged.slice(0, 5))
+        missing.push({ level: 'warn', text: `\`${f.file}:${m.line}\` – ${m.mutator}${m.replacement ? ` \`${m.replacement.replace(/`/g, "'")}\`` : ''} survives: no test notices this change to the new code` });
+  }
+
+  const config = input.configChanges ?? [];
+  if (config.length) {
+    rows.push({ signal: 'Test configuration', level: 'warn', result: `${config.length} file(s) changed` });
+    for (const c of config) missing.push({ level: 'warn', text: `\`${c.file}\` changed – check that no tests, files or thresholds were switched off (include/exclude, timeouts, coverage, retries)` });
+  }
   for (const v of reasons.vague) missing.push({ level: 'warn', text: `too vague to count: "${v}" – name the behaviour, an issue or the replacing test` });
 
   return { rows, missing, reasons };
@@ -161,6 +223,9 @@ export function report(input: ReportInput): { markdown: string; errors: number }
     '',
     ...(missing.length ? ['### What is missing', '', ...missing.map((m) => `- ${ICON[m.level]} ${m.text}`), ''] : []),
     ...(stated.length ? ['### Stated reasons', '', ...stated.flatMap((s) => [s, '']), ''] : []),
+    ...((input.configChanges ?? []).length
+      ? ['### Test configuration changes', '', ...(input.configChanges ?? []).flatMap((c) => [`\`${c.file}\``, '', '```diff', ...c.lines.slice(0, 15), ...(c.lines.length > 15 ? ['…'] : []), '```', ''])]
+      : []),
     specMarkdown(input.specs, '### Test specification changes'),
     '<sub>Green verify means the tested behaviour was not lost and new tests pin the change – not that the code does what was asked.</sub>',
     '',
@@ -178,6 +243,8 @@ export function runReport(argv: string[], cwd = process.cwd()): { markdown: stri
   const head = arg(argv, '--head') ?? 'HEAD';
   const verifyPath = arg(argv, '--verify');
   const bodyFile = arg(argv, '--pr-body-file');
+  const mutationPath = arg(argv, '--mutation');
+  const mutationMin = arg(argv, '--mutation-min');
   let checks: Check[] | null = null;
   if (verifyPath) {
     try {
@@ -190,5 +257,32 @@ export function runReport(argv: string[], cwd = process.cwd()): { markdown: stri
   const declarations = [...commitMessages({ cwd, base, head }), ...(body ? [body] : [])];
   const mb = execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
   const files = execFileSync('git', ['diff', '--name-only', `${mb}..${head}`], { cwd, encoding: 'utf8' }).split('\n').filter(Boolean);
-  return report({ specs: specChanges(cwd, base, head), checks, declarations, files });
+  const configChanges = files
+    .filter((f) => TEST_CONFIG.test(f))
+    .map((file) => ({
+      file,
+      lines: execFileSync('git', ['diff', '-U0', `${mb}..${head}`, '--', file], { cwd, encoding: 'utf8' })
+        .split('\n')
+        .filter((l) => /^[-+](?![-+]{2})/.test(l)),
+    }));
+  let mutation: MutationInput | null = null;
+  if (mutationPath) {
+    try {
+      const changedLines = new Map<string, Set<number>>();
+      for (const f of files.filter((x) => SOURCE.test(x) && !TEST_FILE.test(x))) {
+        const lines = new Set<number>();
+        const diff = execFileSync('git', ['diff', '-U0', `${mb}..${head}`, '--', f], { cwd, encoding: 'utf8' });
+        for (const m of diff.matchAll(/^@@ [^+]*\+(\d+)(?:,(\d+))? @@/gm)) {
+          const start = Number(m[1]);
+          const count = m[2] === undefined ? 1 : Number(m[2]);
+          for (let l = start; l < start + count; l++) lines.add(l);
+        }
+        changedLines.set(f, lines);
+      }
+      mutation = mutationOf(JSON.parse(readFileSync(mutationPath, 'utf8')), changedLines, mutationMin ? Number(mutationMin) : null);
+    } catch {
+      mutation = null;
+    }
+  }
+  return report({ specs: specChanges(cwd, base, head), checks, declarations, files, configChanges, mutation });
 }

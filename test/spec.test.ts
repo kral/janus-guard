@@ -173,3 +173,28 @@ test('lint: weak new tests – tautology, mock only, snapshot only, swallowed, c
   assert.deepEqual(rules('přepočte body'), ['conditional']);
   assert.deepEqual(rules('vrátí body za výkon 09543'), []);
 });
+
+test('report: test configuration change is flagged with its diff', async () => {
+  const { TEST_CONFIG } = await import('../src/report.ts');
+  for (const f of ['vitest.config.ts', 'apps/web/vitest.workspace.ts', 'jest.config.js', 'playwright.config.ts', 'stryker.config.json', 'test/setup.ts', 'vitest.setup.ts'])
+    assert.ok(TEST_CONFIG.test(f), f);
+  for (const f of ['src/config.ts', 'vite-env.d.ts', 'src/setup-wizard.tsx']) assert.ok(!TEST_CONFIG.test(f), f);
+  const md = reportMarkdown({ specs: [], checks: [], declarations: [], files: ['vitest.config.ts'], configChanges: [{ file: 'vitest.config.ts', lines: ["-    include: ['**/*.test.ts'],", "+    include: ['src/**/*.test.ts'],"] }] });
+  assert.match(md, /⚠️ \| Test configuration \| 1 file\(s\) changed/);
+  assert.match(md, /```diff\n-    include/);
+});
+
+test('report: mutation score of changed files and survivors on changed lines', async () => {
+  const { mutationOf } = await import('../src/report.ts');
+  const mk = (status: string, line: number, mutatorName = 'EqualityOperator', replacement = 'a !== b') => ({ status, mutatorName, replacement, location: { start: { line } } });
+  const mutation = mutationOf(
+    { files: { 'src/p.ts': { mutants: [mk('Killed', 3), mk('Survived', 10), mk('Survived', 40), mk('NoCoverage', 11, 'BlockStatement', '{}')] }, 'src/other.ts': { mutants: [mk('Survived', 1)] } } },
+    new Map([['src/p.ts', new Set([10, 11, 12])]]),
+    60,
+  );
+  assert.deepEqual(mutation.files.map((f) => [f.file, f.score, f.survivedOnChanged.map((m) => m.line)]), [['src/p.ts', 25, [10, 11]]]);
+  const r = report({ specs: [], checks: [], declarations: [], files: ['src/p.ts', 'src/p.test.ts'], mutation });
+  assert.equal(r.errors, 1);
+  assert.match(r.markdown, /❌ \| Mutation testing of changed code \| p\.ts 25 % \(min 60 %\) · 2 survived on changed lines/);
+  assert.match(r.markdown, /`src\/p\.ts:10` – EqualityOperator `a !== b` survives/);
+});

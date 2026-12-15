@@ -101,10 +101,16 @@ without a stated reason.
 changed (✏️, with the assertion lines before and after) or newly skipped (⏸️). It is meant for reviewers and as input for
 an agent writing the PR description: what behaviour the tests now pin, and how the expectations moved.
 
+With `--mutation <stryker mutation.json> [--mutation-min 60]` the card also shows the mutation score of every changed
+source file and the mutants that survive on the lines the change touched – the one signal that catches a new test that
+is weak from the start. A change to test configuration (vitest/jest/playwright/stryker config, test setup) is listed
+with its diff. Lost coverage follows functions moved to another module.
+
 Each changed test is classified by how its assertions moved: 🔻 softened (a stronger check replaced by a weaker one or
 dropped), 🔺 tightened, 🔄 expected value changed, or setup only. Tests the change adds, renames or changes are also
 linted (🔎): generic titles ("works", "test 1"), duplicate full names, no assertion, a title promising a rejection that no
-assertion checks. Older tests are left alone, so the lint works as a ratchet without a baseline.
+assertion checks, a value compared with itself, only mock calls or only snapshots asserted, an assertion swallowed by
+try/catch or under `if`. Older tests are left alone, so the lint works as a ratchet without a baseline.
 
 `janus-guard report --verify verify.json` turns the runtime evidence of `verify --format json`, the spec changes and the
 reasons stated in trailers into one Markdown card for the PR, with a verdict and a "What is missing" list:
