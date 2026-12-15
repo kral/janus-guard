@@ -7,7 +7,7 @@
 //                      one change-quality card: verify evidence, spec changes, stated reasons, what is missing
 //
 //   janus-guard check [--base <ref>] [--head <ref> | --worktree] [--pr-body-file <file>]
-//                     [--format text|json|github] [--warn-only]
+//                     [--format text|json|github] [--warn-only] [--features]   (--features: CSV of finding features for ranking)
 //
 // Defaults: --base origin/main (falls back to main); in CI --head HEAD, elsewhere the working tree.
 // Exit code 1 when an unexplained weakening is found (unless --warn-only), 2 on usage errors.
@@ -17,6 +17,7 @@ import { evaluate, summarise, TRAILERS, type Finding } from './evidence.ts';
 import { changedFiles, commitMessages, pullRequestBody } from './gitdiff.ts';
 import { runVerify } from './verify.ts';
 import { runReport } from './report.ts';
+import { featuresCsv } from './features.ts';
 import { specChanges, specMarkdown } from './spec.ts';
 import { gitCoverageLookup } from './coverage-static.ts';
 
@@ -67,6 +68,7 @@ export function parseArgs(argv: string[], cwd = process.cwd()): Options {
       if (f !== 'text' && f !== 'json' && f !== 'github') throw new Error(`unknown format ${f}`);
       opts.format = f;
     } else if (arg === '--warn-only') opts.warnOnly = true;
+    else if (arg === '--features') continue; // handled after evaluation
     else if (arg === '--lint') {
       const l = value();
       if (l !== 'error' && l !== 'warning' && l !== 'off') throw new Error(`--lint takes error, warning or off`);
@@ -131,7 +133,9 @@ export function run(argv: string[], cwd = process.cwd()): { code: number; output
   const declarations = [...commitMessages(scope)];
   const body = opts.prBody ?? pullRequestBody();
   if (body) declarations.push(body);
-  const findings = evaluate({ files: changedFiles(scope), declarations, lint: opts.lint, coverage: gitCoverageLookup(opts.cwd, opts.head ?? '') });
+  const files = changedFiles(scope);
+  const findings = evaluate({ files, declarations, lint: opts.lint, coverage: gitCoverageLookup(opts.cwd, opts.head ?? '') });
+  if (argv.includes('--features')) return { code: 0, output: featuresCsv(findings.filter((f) => f.severity !== 'ok'), files, declarations) };
   const { errors } = summarise(findings);
   return { code: errors > 0 && !opts.warnOnly ? 1 : 0, output: render(findings, opts.format) };
 }

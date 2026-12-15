@@ -126,6 +126,17 @@ npx janus-guard verify --base origin/main --test-cmd 'npx vitest run {file}' --f
 npx janus-guard report --base origin/main --verify verify.json --strict >> "$GITHUB_STEP_SUMMARY"   # exit 1 on any ❌
 ```
 
+## Benchmark of bypasses
+
+`test/bench.test.ts` applies 15 weakenings and bypasses an agent might use (softened or removed assertions, skips,
+changed expected values, try/catch, assertions under `if`, tautologies, tests without assertions, narrowed test config,
+snapshots, mocking the module under test, rename-and-soften, code without tests, trivialised test input) to a small
+repository and requires every caught scenario to stay caught. Static signals catch 14 of 15; trivialised test input
+needs mutation testing (`report --mutation`).
+
+`check --features` writes one CSV row of deterministic features per finding, for ranking findings with a classical
+model once enough human labels exist. The gate never uses a model.
+
 ## The audit
 
 **Do AI coding agents quietly weaken the safety nets of a codebase?** This repository is a public,
