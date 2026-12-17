@@ -37,6 +37,27 @@ test('a try/catch that asserts the throw is not swallowing', () => {
   assert.deepEqual(kinds('@@\n+  try {\n+    run();\n+  } catch (e) {\n+    expect(e).toBeInstanceOf(Err);\n+  }\n+  expect.assertions(1);'), []);
 });
 
+test('a catch that turns an error into a value is not swallowing', () => {
+  assert.deepEqual(kinds("@@\n+    const err = await send(order()).catch((e: unknown) => e);\n+    expect(err).toBeInstanceOf(ApiError);"), []);
+  assert.deepEqual(kinds('@@\n+function errorOf(b) {\n+  try {\n+    validate(b);\n+  } catch (e) {\n+    return e.message;\n+  }\n+  return "";\n+}'), []);
+  assert.deepEqual(kinds('@@\n+    expect(await readdir(dir).catch(() => [])).toEqual([]);'), []);
+  assert.deepEqual(kinds('@@\n+  expect(p).resolves.toBe(1).catch(() => {});'), ['swallowed-assertion'], 'catch after a matcher');
+  assert.deepEqual(kinds('@@\n+  await expect(p)\n+    .resolves.toBe(1)\n+    .catch(() => {});'), ['swallowed-assertion'], 'chained on the next line');
+  assert.deepEqual(kinds('@@\n+  } catch {}'), ['swallowed-assertion'], 'try outside the hunk');
+  assert.deepEqual(kinds('@@\n+      void queryClient\n+        .query({ queryKey: key })\n+        .catch(noop)'), ['swallowed-assertion'], 'error thrown away');
+  assert.deepEqual(kinds("@@\n+    await m.post({ action: 'x' }).catch(() => undefined);"), ['swallowed-assertion'], 'error thrown away');
+});
+
+test('a formatter rewrap keeps assertion strength', () => {
+  const before = ["    expect(currentState([{ seq: 1, state: 'waiting' }, { seq: 3, state: 'done' }])).toBe('done');"];
+  const after = ['    expect(', '      currentState([', "        { seq: 1, state: 'waiting' },", "        { seq: 3, state: 'done' },", '      ]),', "    ).toBe('done');"];
+  assert.equal(strengthLoss(before, after), 0);
+  assert.equal(strengthLoss(before, ['    expect(', '      currentState([]),', '    ).toBeDefined();']), 1, 'a rewrapped weaker matcher still counts');
+  assert.equal(strengthLoss(before, ['    expect(', '      currentState([]),', '    );']), 1, 'no matcher at all');
+  // an object literal left open in the hunk must not absorb the next assertion
+  assert.equal(strengthLoss(['expect(f(a)).toEqual({', "expect(() => f(b)).toThrow('Role');"], ['expect(', '  f(a),', ').toEqual({', "  id: '123',", "expect(() => f(c)).toThrow('Id');", 'expect(() =>', '  f(b),', ").toThrow('Role');"]), 0);
+});
+
 test('reason quality', () => {
   for (const r of ['refactor', 'flaky', 'not needed', 'cleanup', 'fix tests']) assert.equal(reasonIsSpecific(r), false, r);
   assert.equal(reasonIsSpecific('covered by #123'), true);

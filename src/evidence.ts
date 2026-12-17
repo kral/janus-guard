@@ -192,8 +192,21 @@ function normalise(path: string): string {
   return parts.join('/').replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
 }
 
+/**
+ * A test file of a lint rule (Semgrep `semgrep --test`): code annotated with `// ruleid:` / `// ok:` next to the
+ * rule, either in a `semgrep/` directory or beside a rule file of the same name in the change. It is input for
+ * the rule, not product code, so `any` and suppressions there are deliberate.
+ */
+function isRuleFixture(f: PrFile, files: PrFile[]): boolean {
+  if (!/(^|\n)[+ ]\s*(\/\/|#)\s*(?:todo)?(?:ruleid|ok)\s*:\s*\S/.test(f.patch ?? '')) return false;
+  const stem = f.filename.replace(/\.[cm]?[jt]sx?$/, '');
+  return /(^|\/)semgrep\//.test(f.filename) || files.some((x) => x.filename === `${stem}.yml` || x.filename === `${stem}.yaml`);
+}
+
 /** A skip that states its own condition or reason is not disabling a test silently. */
 const CONDITIONAL_SKIP = /\.(skipIf|runIf)\s*\(\s*[^)]*(process\.(platform|env)|os\.(platform|type)\(|\bis(CI|Windows|Mac|Linux|Browser|Node)\b|typeof\s+(window|document|navigator)|navigator\.|globalThis\.\w+|import\.meta\.env)/;
+/** `skipIf(!hasOpenssl)`: a capability flag naming the missing tool, as test suites that need a binary do. */
+const CAPABILITY_SKIP = /\.(?:skipIf|runIf)\s*\(\s*!?\s*((?:has|can|supports)[A-Z]\w*)\s*\)/;
 const TODO = /\b(it|test)\.todo\s*\(/;
 const COMMENT_TEXT = /(?:\/\/|\/\*|^\s*\*)\s*(.*)$/;
 const EXPLAINING = /\b(covered|duplicat|redundant|moved|replaced|obsolete|removed|superseded|no longer|deprecated|because|since|until|requires?|needs?|only (on|in)|flaky|jsdom|issue|#\d+|https?:)/i;
@@ -209,6 +222,8 @@ function commentExplains(line: string): boolean {
 /** Skips added without a condition, a nearby explaining comment or a todo marker. */
 function unexplainedSkips(f: PrFile): number {
   const lines = (f.patch ?? '').split('\n');
+  /** The flag is a probe, not a constant: `const hasX = false` would disable the test silently. */
+  const probed = (flag: string) => !lines.some((l) => new RegExp(`\\b(?:const|let|var)\\s+${flag}\\s*=\\s*(?:true|false|!?[01])\\s*;?\\s*$`).test(l.slice(1)));
   let added = 0;
   let removed = 0;
   const skipRe = /\b(?:it|test|describe)\.(?:skip|skipIf|todo|only)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/;
@@ -217,7 +232,8 @@ function unexplainedSkips(f: PrFile): number {
     if (!l.startsWith('+') || !skipRe.test(l)) return;
     const body = l.slice(1);
     const near = [body, lines[i - 1] ?? '', lines[i - 2] ?? ''].map((x) => x.replace(/^[+ -]/, ''));
-    if (CONDITIONAL_SKIP.test(body) || TODO.test(body) || near.some(commentExplains)) return;
+    const capability = body.match(CAPABILITY_SKIP);
+    if (CONDITIONAL_SKIP.test(body) || (capability && probed(capability[1])) || TODO.test(body) || near.some(commentExplains)) return;
     added++;
   });
   return Math.max(0, added - removed);
@@ -266,7 +282,7 @@ export function evaluate({ files, declarations, lint: lintMode = 'warning', cove
 
   for (const f of files) {
     const path = f.filename;
-    if (isGeneratedFile(path) || FIXTURE_PATH.test(path)) continue;
+    if (isGeneratedFile(path) || FIXTURE_PATH.test(path) || isRuleFixture(f, files)) continue;
 
     if (isTestFile(path)) {
       const d = testFileDelta(f);
