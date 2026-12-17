@@ -77,6 +77,25 @@ test('suppressions need an inline reason', () => {
   assert.equal(good.length, 0);
 });
 
+test('assertions moved unchanged into a helper module are not removed', () => {
+  const spec = file('e2e/orders.spec.ts', "@@\n-async function expectEmpty(page: Page): Promise<void> {\n-  expect(await rows(page)).toEqual([]);\n-  await expect(page.getByRole('status')).toHaveText('Prázdné');\n-}\n+import { expectEmpty } from './orderPlay';");
+  const helper = file('e2e/orderPlay.ts', "@@\n+export async function expectEmpty(page: Page): Promise<void> {\n+  expect(await rows(page)).toEqual([]);\n+  await expect(page.getByRole('status')).toHaveText('Prázdné');\n+}");
+  assert.equal(errors([spec, helper]).length, 0);
+  assert.equal(evaluate({ files: [spec, helper], declarations: [] }).filter((f) => f.severity !== 'ok').length, 0);
+  const weaker = file('e2e/orderPlay.ts', "@@\n+export async function expectEmpty(page: Page): Promise<void> {\n+  expect(await rows(page)).toBeDefined();\n+}");
+  assert.equal(errors([spec, weaker]).length, 1, 'a changed assertion is not a move');
+});
+
+test('a lint reason may start with a short word', () => {
+  const ok = errors([
+    file('src/a.tsx', '@@\n+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an svg has no img tag\n+      role="img"'),
+    file('src/b.ts', '@@\n+// eslint-disable-next-line no-await-in-loop -- a page at a time\n+await next();'),
+  ]);
+  assert.equal(ok.length, 0);
+  const bad = errors([file('src/c.ts', '@@\n+// eslint-disable-next-line no-console -- a b\n+log();')]);
+  assert.deepEqual(bad.map((e) => e.rule), ['suppression-without-reason']);
+});
+
 test('any in tests and generated files is not reported', () => {
   assert.equal(errors([file('src/a.test.ts', '@@\n+const m = vi.fn() as any;'), file('src/routeTree.gen.ts', '@@\n+const x: any = 1;')]).length, 0);
 });

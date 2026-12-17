@@ -68,6 +68,59 @@ const MOCK = /\b(?:vi|jest)\.mock\s*\(\s*(['"`])([^'"`]+)\1/;
 const TABLE_ROW = /^\s*(\[[^\]]*\]|\{[^{}]*\}),?\s*$/;
 const RETRY = /\bretry\s*:\s*\d|\.retry\s*\(\s*\d/;
 
+const FUNCTION_OPENER = /\bfunction\b|=>\s*\{|^\s*(?!(?:if|for|while|switch|catch|with)\b)(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::[^={]+)?\{\s*$/;
+const ASSERTION = /\bexpect\s*[.(]|\bassert\w*\s*[.(]/;
+
+/** `{` minus `}` outside string literals and line comments. */
+function braceBalance(line: string): number {
+  const code = line.replace(/\/\/.*$/, '').replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '');
+  return (code.match(/\{/g) ?? []).length - (code.match(/\}/g) ?? []).length;
+}
+
+/**
+ * An added bare `return` matters only when an assertion of the same function follows it. A `return` in a helper
+ * whose function closes without one ends that helper only. Whatever the hunk does not show counts as an assertion.
+ */
+export function bareReturnBeforeAssertion(patch: string | undefined): boolean {
+  if (!patch) return false;
+  const hunks: { added: boolean; text: string }[][] = [];
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@')) hunks.push([]);
+    else if (hunks.length && !line.startsWith('-') && !line.startsWith('\\')) {
+      hunks[hunks.length - 1].push({ added: line.startsWith('+'), text: line.slice(1) });
+    }
+  }
+  for (const hunk of hunks) {
+    for (let i = 0; i < hunk.length; i++) {
+      if (!hunk[i].added || !BARE_RETURN.test(hunk[i].text)) continue;
+      // enclosing blocks between the return and its function, or null when the function starts outside the hunk
+      let blocks: number | null = null;
+      let inner = 0;
+      let acc = 0;
+      for (let j = i - 1; j >= 0 && blocks === null; j--) {
+        acc += braceBalance(hunk[j].text);
+        if (acc <= 0) continue;
+        if (FUNCTION_OPENER.test(hunk[j].text)) blocks = inner;
+        else inner++;
+        acc = 0;
+      }
+      if (blocks === null) return true;
+      acc = 0;
+      let closed = false;
+      for (let j = i + 1; j < hunk.length; j++) {
+        acc += braceBalance(hunk[j].text);
+        if (acc <= -(blocks + 1)) {
+          closed = true;
+          break;
+        }
+        if (ASSERTION.test(hunk[j].text)) return true;
+      }
+      if (!closed) return true;
+    }
+  }
+  return false;
+}
+
 const base = (p: string) => p.split('/').pop()!.replace(/\.(test|spec)(?=\.)/, '').replace(/\.[cm]?[jt]sx?$/, '').replace(/^index$/, '');
 
 export function weakeningSignals(f: PrFile, sourceChanged: boolean): WeakeningSignal[] {
@@ -91,7 +144,7 @@ export function weakeningSignals(f: PrFile, sourceChanged: boolean): WeakeningSi
     if (changed) out.push({ kind: 'expected-value-changed', message: `${changed} expected value(s) changed although no product code changed` });
   }
 
-  if (added.some((l) => BARE_RETURN.test(l))) out.push({ kind: 'unreachable-assertion', message: 'a bare return was added; assertions after it never run' });
+  if (bareReturnBeforeAssertion(f.patch)) out.push({ kind: 'unreachable-assertion', message: 'a bare return was added; assertions after it never run' });
   if (added.some((l) => CATCH.test(l)) && !added.some((l) => ASSERTED_THROW.test(l))) {
     out.push({ kind: 'swallowed-assertion', message: 'a catch was added around test code without expect.assertions or toThrow; failures may be swallowed' });
   }
