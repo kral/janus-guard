@@ -100,6 +100,26 @@ test('tests re-added behind a wrapper are not removals; a platform-conditional s
   assert.deepEqual(errors([f]).map((e) => e.rule), []);
 });
 
+test('a skip behind a probed tool flag is explained; a constant flag is not', () => {
+  const probed = file('src/sign.test.ts', "@@\n+const hasOpenssl = (() => { try { execFileSync('openssl', ['version']); return true; } catch { return false; } })();\n+describe.skipIf(!hasOpenssl)('signature', () => {");
+  assert.deepEqual(errors([probed]), []);
+  const outside = file('src/sign.test.ts', "@@\n+describe.skipIf(!hasXmllint)('XSD', () => {");
+  assert.deepEqual(errors([outside]), [], 'flag defined outside the hunk');
+  const constant = file('src/sign.test.ts', "@@\n+const hasOpenssl = false;\n+describe.skipIf(!hasOpenssl)('signature', () => {");
+  assert.deepEqual(errors([constant]).map((e) => e.rule), ['test-disabled']);
+  const size = file('src/sim.test.ts', "@@\n+  it.skipIf(N < 200)('edge cases', () => {");
+  assert.deepEqual(errors([size]).map((e) => e.rule), ['test-disabled'], 'only capability flags count, not arbitrary conditions');
+});
+
+test('Semgrep rule fixtures are not product code', () => {
+  const fixture = file('tools/semgrep/no-raw-sql.ts', '@@\n+declare const sql: any, tx: any;\n+// ruleid: no-raw-sql\n+sql.unsafe(x);', 'added');
+  assert.deepEqual(errors([fixture]).map((e) => e.rule), []);
+  const beside = file('rules/no-eval.ts', '@@\n+declare const x: any;\n+// ok: no-eval\n+run(x);', 'added');
+  assert.deepEqual(errors([beside, file('rules/no-eval.yml', '@@\n+rules: []', 'added')]).map((e) => e.rule), []);
+  const product = file('src/db.ts', '@@\n+// ruleid: x\n+run();\n+export const q: any = 1;');
+  assert.deepEqual(errors([product]).map((e) => e.rule), ['any-without-reason'], 'an annotation alone does not make product code a fixture');
+});
+
 test('an unconditional skip needs a reason; a comment or a description mention gives one', () => {
   const skip = file('src/a.test.ts', "@@\n-it('x', () => {\n+it.skip('x', () => {");
   assert.deepEqual(errors([skip]).map((e) => e.rule), ['test-disabled']);
