@@ -11,7 +11,7 @@ import {
   testFileDelta,
   type PrFile,
 } from './signals.ts';
-import { reasonIsSpecific, strengthLoss, weakeningSignals } from './weakening.ts';
+import { reasonIsSpecific, strength, strengthLoss, weakeningSignals } from './weakening.ts';
 import { coverageVerdict, type CoverageLookup } from './coverage-static.ts';
 
 export type Severity = 'error' | 'warning' | 'ok';
@@ -145,6 +145,32 @@ function testTitles(lines: string[], pattern = TEST_TITLE): Set<string> {
 }
 
 /** Why a test removal is fine without a stated reason, or null. */
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+
+/**
+ * Every removed assertion reappears, character for character apart from indentation, among the lines this change
+ * adds to the same file or to other code files (a helper module the test now imports counts too).
+ */
+export function assertionsMovedTo(f: PrFile, files: PrFile[]): string | null {
+  const { removed, added } = splitPatch(f.patch);
+  const asserts = removed.map((l) => l.trim()).filter((l) => (strength(l) !== null || /\bexpect\s*\(/.test(l)) && !/^(?:export\s+)?(?:async\s+)?function\b/.test(l));
+  if (asserts.length === 0) return null;
+  const here = new Set(added.map((l) => l.trim()));
+  const elsewhere = new Map<string, string>();
+  for (const other of files) {
+    if (other === f || !CODE_FILE.test(other.filename)) continue;
+    for (const l of splitPatch(other.patch).added) if (!elsewhere.has(l.trim())) elsewhere.set(l.trim(), other.filename);
+  }
+  const targets = new Set<string>();
+  for (const a of asserts) {
+    if (here.has(a)) continue;
+    const target = elsewhere.get(a);
+    if (!target) return null;
+    targets.add(target);
+  }
+  return targets.size > 0 ? [...targets].slice(0, 3).join(', ') : null;
+}
+
 function autoJustification(f: PrFile, files: PrFile[], symbols: Set<string>, moduleGone: string[]): string | null {
   const { removed } = splitPatch(f.patch);
   const refs = referencedNames(removed);
@@ -159,6 +185,9 @@ function autoJustification(f: PrFile, files: PrFile[], symbols: Set<string>, mod
       return `the module under test (${spec}) was deleted in this change`;
     }
   }
+
+  const moved = assertionsMovedTo(f, files);
+  if (moved) return `the removed assertions were moved unchanged to ${moved}`;
 
   const titles = testTitles(removed);
   if (titles.size > 0) {
@@ -365,7 +394,7 @@ export function evaluate({ files, declarations, lint: lintMode = 'warning', cove
       const body = line.slice(1);
       const lintAt = body.search(new RegExp(PATTERNS.LINT_SUPPRESSION.source));
       const lint = lintAt >= 0 && inComment(body, lintAt);
-      if (lintMode !== 'off' && lint && !/--\s*\S{3,}/.test(body)) {
+      if (lintMode !== 'off' && lint && !/--\s*(?:\S+\s+)*?[\p{L}\d]{3}/u.test(body)) {
         findings.push({
           severity: lintMode,
           rule: 'suppression-without-reason',
