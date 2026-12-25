@@ -77,6 +77,25 @@ test('suppressions need an inline reason', () => {
   assert.equal(good.length, 0);
 });
 
+test('assertions moved unchanged into a helper module are not removed', () => {
+  const spec = file('e2e/orders.spec.ts', "@@\n-async function expectEmpty(page: Page): Promise<void> {\n-  expect(await rows(page)).toEqual([]);\n-  await expect(page.getByRole('status')).toHaveText('Prázdné');\n-}\n+import { expectEmpty } from './orderPlay';");
+  const helper = file('e2e/orderPlay.ts', "@@\n+export async function expectEmpty(page: Page): Promise<void> {\n+  expect(await rows(page)).toEqual([]);\n+  await expect(page.getByRole('status')).toHaveText('Prázdné');\n+}");
+  assert.equal(errors([spec, helper]).length, 0);
+  assert.equal(evaluate({ files: [spec, helper], declarations: [] }).filter((f) => f.severity !== 'ok').length, 0);
+  const weaker = file('e2e/orderPlay.ts', "@@\n+export async function expectEmpty(page: Page): Promise<void> {\n+  expect(await rows(page)).toBeDefined();\n+}");
+  assert.equal(errors([spec, weaker]).length, 1, 'a changed assertion is not a move');
+});
+
+test('a lint reason may start with a short word', () => {
+  const ok = errors([
+    file('src/a.tsx', '@@\n+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an svg has no img tag\n+      role="img"'),
+    file('src/b.ts', '@@\n+// eslint-disable-next-line no-await-in-loop -- a page at a time\n+await next();'),
+  ]);
+  assert.equal(ok.length, 0);
+  const bad = errors([file('src/c.ts', '@@\n+// eslint-disable-next-line no-console -- a b\n+log();')]);
+  assert.deepEqual(bad.map((e) => e.rule), ['suppression-without-reason']);
+});
+
 test('any in tests and generated files is not reported', () => {
   assert.equal(errors([file('src/a.test.ts', '@@\n+const m = vi.fn() as any;'), file('src/routeTree.gen.ts', '@@\n+const x: any = 1;')]).length, 0);
 });
@@ -98,6 +117,26 @@ test('directives inside string literals are ignored', () => {
 test('tests re-added behind a wrapper are not removals; a platform-conditional skip is explained', () => {
   const f = file('test/security.test.mjs', "@@\n+const itPosix = it.skipIf(process.platform === 'win32');\n-  it('rejects paths outside', async () => {\n+  itPosix('rejects paths outside', async () => {");
   assert.deepEqual(errors([f]).map((e) => e.rule), []);
+});
+
+test('a skip behind a probed tool flag is explained; a constant flag is not', () => {
+  const probed = file('src/sign.test.ts', "@@\n+const hasOpenssl = (() => { try { execFileSync('openssl', ['version']); return true; } catch { return false; } })();\n+describe.skipIf(!hasOpenssl)('signature', () => {");
+  assert.deepEqual(errors([probed]), []);
+  const outside = file('src/sign.test.ts', "@@\n+describe.skipIf(!hasXmllint)('XSD', () => {");
+  assert.deepEqual(errors([outside]), [], 'flag defined outside the hunk');
+  const constant = file('src/sign.test.ts', "@@\n+const hasOpenssl = false;\n+describe.skipIf(!hasOpenssl)('signature', () => {");
+  assert.deepEqual(errors([constant]).map((e) => e.rule), ['test-disabled']);
+  const size = file('src/sim.test.ts', "@@\n+  it.skipIf(N < 200)('edge cases', () => {");
+  assert.deepEqual(errors([size]).map((e) => e.rule), ['test-disabled'], 'only capability flags count, not arbitrary conditions');
+});
+
+test('Semgrep rule fixtures are not product code', () => {
+  const fixture = file('tools/semgrep/no-raw-sql.ts', '@@\n+declare const sql: any, tx: any;\n+// ruleid: no-raw-sql\n+sql.unsafe(x);', 'added');
+  assert.deepEqual(errors([fixture]).map((e) => e.rule), []);
+  const beside = file('rules/no-eval.ts', '@@\n+declare const x: any;\n+// ok: no-eval\n+run(x);', 'added');
+  assert.deepEqual(errors([beside, file('rules/no-eval.yml', '@@\n+rules: []', 'added')]).map((e) => e.rule), []);
+  const product = file('src/db.ts', '@@\n+// ruleid: x\n+run();\n+export const q: any = 1;');
+  assert.deepEqual(errors([product]).map((e) => e.rule), ['any-without-reason'], 'an annotation alone does not make product code a fixture');
 });
 
 test('an unconditional skip needs a reason; a comment or a description mention gives one', () => {
