@@ -33,6 +33,29 @@ test('each weakening pattern is detected', () => {
   assert.deepEqual(kinds("@@\n-it('x', async () => {\n+it('x', { retry: 3 }, async () => {"), ['retry-added']);
 });
 
+test('a bare return counts only when an assertion of the same function follows it', () => {
+  const helper = [
+    '@@',
+    '+async function openOrSkip(): Promise<void> {',
+    '+  const [action] = queryAll();',
+    '+  if (action === undefined) {',
+    '+    await finish();',
+    '+    return;',
+    '+  }',
+    '+  await click(action);',
+    '+}',
+    '+',
+    "+it('plays through', async () => {",
+    '+  await openOrSkip();',
+    "+  expect(screen.getByText('done')).toBeVisible();",
+    '+});',
+  ].join('\n');
+  assert.deepEqual(kinds(helper), [], 'the return ends the helper only');
+  const body = ["@@\n+it('x', async () => {", '+  if (!ready) {', '+    return;', '+  }', '+  expect(a).toBe(1);', '+});'].join('\n');
+  assert.deepEqual(kinds(body), ['unreachable-assertion']);
+  assert.deepEqual(kinds('@@\n+    return;\n+  }\n   await click(x);'), ['unreachable-assertion'], 'function outside the hunk: assume the worst');
+});
+
 test('a try/catch that asserts the throw is not swallowing', () => {
   assert.deepEqual(kinds('@@\n+  try {\n+    run();\n+  } catch (e) {\n+    expect(e).toBeInstanceOf(Err);\n+  }\n+  expect.assertions(1);'), []);
 });
